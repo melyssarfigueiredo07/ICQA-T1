@@ -79,6 +79,7 @@ const TABS = [
   {id:'treino',  label:'Treinamentos'},
   {id:'pontos',  label:'Pontos de Atenção'},
   {id:'alertas', label:'Alertas Qualidade'},
+  {id:'prod',    label:'Produtividade'},
   {id:'hist',    label:'Histórico ADM', adm:true}
 ];
 
@@ -163,7 +164,7 @@ function render(){
     $('#main').innerHTML = '<div class="card empty">Cadastre o primeiro turno para começar.</div>';
     return;
   }
-  const views = {treino: vTreino, pontos: vPontos, alertas: vAlertas, hist: vHist};
+  const views = {treino: vTreino, pontos: vPontos, alertas: vAlertas, prod: vProd, hist: vHist};
   $('#main').innerHTML = (isAdm() ? vConfig() : '') + views[tab]();
 }
 
@@ -243,6 +244,44 @@ function vAlertas(){
       ${a.descricao ? `<p class="muted">${esc(a.descricao)}</p>` : ''}
       <div class="muted" style="font-size:12px">Por ${esc(a.registradoPor)} em ${esc(a.data)} às ${esc(a.hora)}${a.status === 'resolvido' ? ` · resolvido por ${esc(a.resolvidoPor)} em ${esc(a.resolvidoData)} às ${esc(a.resolvidoHora)}` : ''}</div></div>`;
   });
+  return h;
+}
+
+function vProd(){
+  const tr = doTurno('trein:'), al = doTurno('alerta:'), pt = doTurno('ponto:');
+  const conc = Object.keys(cache).filter(k => k.startsWith('conc:')).map(k => cache[k]).filter(c => c.turnoId === turnoAtual);
+  const abertos = al.filter(a => a.status !== 'resolvido');
+  const resolvidos = al.length - abertos.length;
+  const altaAberta = abertos.filter(a => a.severidade === 'Alta').length;
+  const pessoas = {};
+  conc.forEach(c => { pessoas[c.pessoa] = (pessoas[c.pessoa] || 0) + 1; });
+  const ranking = Object.entries(pessoas).sort((a, b) => b[1] - a[1]).slice(0, 10);
+  const media = tr.length ? (conc.length / tr.length).toFixed(1) : '0';
+  const taxa = al.length ? Math.round(resolvidos / al.length * 100) : 0;
+  const kpi = (label, valor, sub) => `<div class="card" style="flex:1 1 150px;margin:0">
+    <div class="muted" style="font-size:12px">${label}</div>
+    <div style="font-size:26px;font-weight:700;color:var(--brand)">${valor}</div>
+    ${sub ? `<div class="muted" style="font-size:12px">${sub}</div>` : ''}</div>`;
+  let h = `<div class="row" style="margin-bottom:12px;align-items:stretch">
+    ${kpi('Treinamentos', tr.length)}
+    ${kpi('Conclusões', conc.length, 'média ' + media + ' por treinamento')}
+    ${kpi('Pessoas que concluíram', Object.keys(pessoas).length)}
+    ${kpi('Pontos de atenção', pt.length)}
+    ${kpi('Alertas abertos', abertos.length, altaAberta ? altaAberta + ' de severidade Alta' : 'nenhum de severidade Alta')}
+    ${kpi('Taxa de resolução', taxa + '%', resolvidos + ' de ' + al.length + ' resolvidos')}</div>`;
+  h += `<div class="card"><strong>Ranking de conclusões · ${esc(turnoObj().nome)}</strong>` + (ranking.length
+    ? `<table style="margin-top:8px"><tr><th>#</th><th>Pessoa</th><th>Conclusões</th></tr>
+       ${ranking.map((r, i) => `<tr><td>${i + 1}</td><td>${esc(r[0])}</td><td>${r[1]}</td></tr>`).join('')}</table>`
+    : '<p class="muted">Sem conclusões ainda.</p>') + '</div>';
+  const linhas = turnos().map(t => {
+    const nTr = Object.keys(cache).filter(k => k.startsWith('trein:') && cache[k].turnoId === t.id).length;
+    const nC = Object.keys(cache).filter(k => k.startsWith('conc:') && cache[k].turnoId === t.id).length;
+    const alT = Object.keys(cache).filter(k => k.startsWith('alerta:') && cache[k].turnoId === t.id).map(k => cache[k]);
+    const ab = alT.filter(a => a.status !== 'resolvido').length;
+    return `<tr><td>${esc(t.nome)}</td><td>${esc(t.versao)}</td><td>${nTr}</td><td>${nC}</td><td>${ab}</td><td>${alT.length - ab}</td></tr>`;
+  }).join('');
+  h += `<div class="card"><strong>Comparativo entre turnos</strong>
+    <table style="margin-top:8px"><tr><th>Turno</th><th>Versão</th><th>Treinamentos</th><th>Conclusões</th><th>Alertas abertos</th><th>Resolvidos</th></tr>${linhas}</table></div>`;
   return h;
 }
 
