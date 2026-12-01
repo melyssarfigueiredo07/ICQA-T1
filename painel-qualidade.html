@@ -74,26 +74,17 @@ th{color:var(--muted);font-weight:600}
     rep:<turnoId>:<usuario>   → rep do turno {turnoId, usuario, adicionadoPor, ts}
     conc:<trainId>:<usuario>  → conclusão de treinamento {pessoa, versao, data, hora, ts}
     log:<ts>_<id>             → ação registrada {acao, detalhe, pessoa, papel, data, hora, ts}
-  Login: informar o usuário. O login é só identificação (quem fez o quê); não há senha.
+  Login: informar o usuário. Só os usuários listados em USUARIOS_ADM podem editar.
 */
 
-// ADMs cadastrados automaticamente. turnos: '*' = todos os turnos; ou lista de ids.
+// USUÁRIOS AUTORIZADOS A EDITAR (fixos no código). Só estes nomes editam.
+// turnos: '*' = todos os turnos; ou lista de ids de turno que o usuário pode editar.
 const USUARIOS_ADM = {
   mrfigueiredo: {papel: 'ADM Geral', turnos: '*'},
   matccosta:    {papel: 'ADM Geral', turnos: '*'},
   thfirmino:    {papel: 'ADM T1',    turnos: ['t1']}
 };
 const TURNO_PADRAO = {id: 't1', nome: 'T1', versao: '1.0'};
-// Senha padrão dos ADMs (guardada só como hash SHA-256 com sal 'icqa|adm|')
-const SENHA_ADM_HASH = '261914cdfa1b5469f5fd65437e646dc1028a29273a20b7c6fcbb1c1023360fa1';
-async function sha256Hex(texto){
-  const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(texto));
-  return [...new Uint8Array(buf)].map(b => b.toString(16).padStart(2, '0')).join('');
-}
-async function verificarSenhaAdm(senha){
-  return (await sha256Hex('icqa|adm|' + senha)) === SENHA_ADM_HASH;
-}
-
 const TABS = [
   {id: 'treino',  label: 'Treinamentos'},
   {id: 'pontos',  label: 'Pontos de Atenção'},
@@ -418,11 +409,10 @@ function abrirModal(html, ok){
 }
 function fecharModal(){ $('#modal').classList.remove('open'); }
 
-async function entrar(usuario, senha = ''){
+async function entrar(usuario){
   const u = normUser(usuario);
   if (!u) throw new Error('Informe o usuário.');
   const a = admDe(u);
-  if (a && !(await verificarSenhaAdm(senha))) throw new Error('Senha de ADM incorreta.');
   sessao = {usuario: u, papel: a ? a.papel : 'Usuário'};
   if (a && !cache['turno:' + TURNO_PADRAO.id]) {
     await gravar({['turno:' + TURNO_PADRAO.id]: {nome: TURNO_PADRAO.nome, versao: TURNO_PADRAO.versao, criadoPor: 'sistema', ts: Date.now()}});
@@ -434,10 +424,9 @@ async function entrar(usuario, senha = ''){
 
 function modalLogin(){
   abrirModal(`<h3>Entrar</h3>
-    <div class="muted">Informe seu usuário. Suas ações ficam registradas com esse nome. ADMs também informam a senha.</div>
-    <input id="mUsuario" placeholder="Usuário (ex.: mrfigueiredo)">
-    <input id="mSenha" type="password" placeholder="Senha de ADM (só para ADMs)">`, async () => {
-      const s = await entrar(val('#mUsuario'), val('#mSenha'));
+    <div class="muted">Informe seu usuário. Suas ações ficam registradas com esse nome. Só os usuários autorizados podem editar.</div>
+    <input id="mUsuario" placeholder="Usuário (ex.: mrfigueiredo)">`, async () => {
+      const s = await entrar(val('#mUsuario'));
       toast('Logado como ' + s.usuario + ' (' + s.papel + ')');
   });
 }
@@ -487,11 +476,11 @@ $('#main').addEventListener('click', async e => {
 
 /* ---------- Console (ICQA) ----------
    Abra o console do navegador (F12 > Console) com o painel aberto e digite ICQA.ajuda().
-   Mesmas regras da tela: é preciso login e, para ADMs, a senha. */
+   Mesmas regras da tela: é preciso login de usuário autorizado. */
 const ICQA = {
   ajuda(){
     console.log(`ICQA — comandos do console
-  ICQA.login("usuario", "senha")            entra (senha só para ADMs)
+  ICQA.login("usuario")                    entra (só usuários autorizados editam)
   ICQA.logout()                             sai
   ICQA.turnos()                             lista turnos
   ICQA.turno("T2", "1.0")                   cria turno (só ADM Geral)
@@ -507,12 +496,12 @@ const ICQA = {
   ICQA.estado()                             estado bruto compartilhado`);
     return 'Comandos listados acima.';
   },
-  async login(usuario, senha = ''){ const s = await entrar(usuario, senha); return {usuario: s.usuario, papel: s.papel}; },
+  async login(usuario){ const s = await entrar(usuario); return {usuario: s.usuario, papel: s.papel}; },
   logout(){ sessao = null; render(); return 'Sessão encerrada.'; },
   turnos(){ return turnos().map(t => ({id: t.id, nome: t.nome, versao: t.versao})); },
   estado(){ return cache; },
   async turno(nome, versao){
-    if (!sessao) throw new Error('Faça login primeiro: ICQA.login("usuario", "senha")');
+    if (!sessao) throw new Error('Faça login primeiro: ICQA.login("usuario")');
     const a = admDe(sessao.usuario);
     if (!a || a.turnos !== '*') throw new Error('Apenas ADM Geral cadastra turnos.');
     const id = norm(nome);
@@ -609,7 +598,7 @@ function checar(turnoId, exigeEdicao = true){
   const alvo = turnoId || turnoAtual;
   if (!cache['turno:' + alvo]) throw new Error('Turno ' + alvo + ' não existe.');
   if (exigeEdicao) {
-    if (!sessao) throw new Error('Faça login primeiro: ICQA.login("usuario", "senha")');
+    if (!sessao) throw new Error('Faça login primeiro: ICQA.login("usuario")');
     if (!podeEditar(alvo)) throw new Error('Sem permissão para editar o turno ' + alvo + '.');
   }
   return alvo;
