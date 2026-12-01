@@ -96,12 +96,16 @@ const fmtData = d => d.toLocaleDateString('pt-BR');
 const fmtHora = d => d.toLocaleTimeString('pt-BR', {hour:'2-digit', minute:'2-digit', second:'2-digit'});
 const msgErro = e => (e && (e.detail || e.error || e.message)) || String(e);
 
-// Hash simples (djb2) do PIN com sal do turno. Não é criptografia forte.
-function hashPin(turnoId, pin){
-  const s = 'icqa|' + turnoId + '|' + pin;
-  let h = 5381;
-  for (let i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) | 0;
-  return (h >>> 0).toString(16);
+// SHA-256 com sal. Usado para PIN de ADM e para a chave do responsável.
+async function hashPin(turnoId, pin){
+  const data = new TextEncoder().encode('icqa|' + turnoId + '|' + pin);
+  const buf = await crypto.subtle.digest('SHA-256', data);
+  return [...new Uint8Array(buf)].map(b => b.toString(16).padStart(2, '0')).join('');
+}
+// Hash da chave do responsável (só o responsável conhece o código). Cadastra turnos e troca ADMs.
+const MASTER_HASH = '1d7f519345b504e506bf94945179529f2271b1b10ddf5cb77e35acddddcb5035';
+async function checarMestre(code){
+  if (await hashPin('master', code) !== MASTER_HASH) throw new Error('Chave do responsável incorreta.');
 }
 
 const turnos = () => Object.keys(cache).filter(k => k.startsWith('turno:'))
@@ -168,8 +172,9 @@ function vConfig(){
     <div class="row"><strong>Configurações do turno</strong><span class="badge ok">Você é o ADM: ${esc(admin.nome)}</span></div>
     <div class="grid-form">
       <input id="cfgVersao" value="${esc(t.versao)}" placeholder="Versão">
-      <input id="cfgAdmNome" placeholder="Trocar administrador (nome) — opcional">
+      <input id="cfgAdmNome" placeholder="Trocar administrador (nome) — opcional, só o responsável">
       <input id="cfgAdmPin" type="password" placeholder="PIN do novo ADM (se trocar)">
+      <input id="cfgMestre" type="password" placeholder="Chave do responsável (só se trocar ADM)">
       <div class="row"><button data-act="salvarTurno">Salvar turno</button><span class="muted">Deixe o nome vazio para manter o administrador atual.</span></div>
     </div></div>`;
 }
@@ -320,9 +325,10 @@ const ACOES = {
     if (!versao) throw new Error('Informe a versão.');
     const novo = {...t, versao};
     if (novoNome) {
+      await checarMestre(val('#cfgMestre'));
       if (!norm(novoNome)) throw new Error('Nome do novo ADM inválido.');
       if (novoPin.length < 4) throw new Error('PIN do novo ADM deve ter ao menos 4 caracteres.');
-      novo.admin = {nome: novoNome, chave: norm(novoNome), pin: hashPin(turnoAtual, novoPin)};
+      novo.admin = {nome: novoNome, chave: norm(novoNome), pin: await hashPin(turnoAtual, novoPin)};
     }
     const detalhe = (versao !== t.versao ? 'versão ' + versao + '; ' : '') + (novoNome ? 'novo ADM: ' + novoNome : '');
     await gravar({['turno:' + turnoAtual]: novo, ...logAdm('Atualizou turno', detalhe)});
@@ -349,7 +355,9 @@ function modalNovoTurno(){
     <input id="mNome" placeholder="Nome do turno (ex.: Manhã)">
     <input id="mVersao" placeholder="Versão (ex.: 1.0)">
     <input id="mAdmNome" placeholder="Nome do administrador (ADM)">
-    <input id="mPin" type="password" placeholder="PIN do ADM (mín. 4 caracteres)">`, async () => {
+    <input id="mPin" type="password" placeholder="PIN do ADM (mín. 4 caracteres)">
+    <input id="mMestre" type="password" placeholder="Chave do responsável">`, async () => {
+      await checarMestre(val('#mMestre'));
       const nome = val('#mNome'), versao = val('#mVersao'), adm = val('#mAdmNome'), pin = val('#mPin');
       const id = norm(nome);
       if (!id) throw new Error('Informe o nome do turno.');
@@ -357,10 +365,9 @@ function modalNovoTurno(){
       if (!norm(adm)) throw new Error('Informe o administrador.');
       if (pin.length < 4) throw new Error('PIN deve ter ao menos 4 caracteres.');
       if (cache['turno:' + id]) throw new Error('Já existe um turno com esse nome.');
-      const adminObj = {nome: adm, chave: norm(adm), pin: hashPin(id, pin)};
+      const adminObj = {nome: adm, chave: norm(adm), pin: await hashPin(id, pin)};
       await gravar({['turno:' + id]: {nome, versao, admin: adminObj, criadoEm: new Date().toISOString()}});
-      turnoAtual = id; admin = {turnoId: id, ...adminObj};
-      render(); toast('Turno cadastrado. Você está em modo ADM.');
+      turnoAtual = id; render(); toast('Turno cadastrado. Entre como ADM para editar.');
   });
 }
 
@@ -372,7 +379,7 @@ function modalLogin(){
     <input id="mPin" type="password" placeholder="PIN">`, async () => {
       const tid = val('#mTurno'), t = cache['turno:' + tid];
       if (!t) throw new Error('Turno não encontrado.');
-      if (t.admin.chave !== norm(val('#mNome')) || t.admin.pin !== hashPin(tid, val('#mPin')))
+      if (t.admin.chave !== norm(val('#mNome')) || t.admin.pin !== await hashPin(tid, val('#mPin')))
         throw new Error('Nome ou PIN incorretos.');
       admin = {turnoId: tid, nome: t.admin.nome, chave: t.admin.chave, pin: t.admin.pin};
       turnoAtual = tid; render(); toast('Modo ADM ativo');
