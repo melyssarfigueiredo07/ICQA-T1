@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Qualidade · Treinamentos, Pontos de Atenção e Alertas</title>
+<title>Mercado Livre · Qualidade · Turnos</title>
 <style>
 :root{--bg:#eeeeee;--card:#fff;--ink:#333333;--muted:#666666;--line:#e6e6e6;--brand:#2d3277;--accent:#3483fa;--yellow:#ffe600;--ok:#00a650;--warn:#b45309;--danger:#f23d4f}
 *{box-sizing:border-box}
@@ -11,6 +11,7 @@ body{margin:0;font-family:"Proxima Nova",Arial,Helvetica,sans-serif;background:v
 header{background:var(--yellow);color:var(--brand);box-shadow:0 2px 4px rgba(0,0,0,.08);padding:14px 20px;display:flex;gap:10px;align-items:center;flex-wrap:wrap}
 header h1{font-size:18px;margin:0;flex:1 1 auto}
 select,input,textarea{font:inherit;padding:7px 9px;border:1px solid var(--line);border-radius:6px;background:#fff;color:var(--ink)}
+select{border-color:var(--brand)}
 textarea{width:100%;min-height:60px;resize:vertical}
 button{font:inherit;padding:7px 12px;border-radius:6px;border:1px solid var(--accent);background:var(--accent);color:#fff;cursor:pointer;font-weight:600}
 button.ghost{background:#fff;color:var(--accent)}
@@ -18,7 +19,6 @@ button.small{padding:4px 8px;font-size:12px}
 button.danger{background:#fff;color:var(--danger);border-color:var(--danger)}
 button:disabled{opacity:.5;cursor:not-allowed}
 header button.ghost{background:transparent;color:var(--brand);border-color:var(--brand)}
-select{border-color:var(--brand)}
 nav{display:flex;gap:4px;padding:0 20px;background:#fff;border-bottom:1px solid var(--line);flex-wrap:wrap}
 nav button{background:none;border:0;color:var(--muted);padding:12px 14px;border-bottom:3px solid transparent;border-radius:0}
 nav button.active{color:var(--accent);border-bottom-color:var(--accent);font-weight:600}
@@ -43,6 +43,8 @@ th{color:var(--muted);font-weight:600}
 .err{color:var(--danger);font-size:13px;min-height:0}
 #toast{position:fixed;bottom:20px;left:50%;transform:translateX(-50%);background:var(--ink);color:#fff;padding:10px 16px;border-radius:8px;display:none;z-index:20}
 #toast.show{display:block}
+.kpi{flex:1 1 150px;margin:0}
+.kpi .v{font-size:26px;font-weight:700;color:var(--brand)}
 @media (max-width:600px){.grid-form{grid-template-columns:1fr}}
 </style>
 </head>
@@ -51,8 +53,8 @@ th{color:var(--muted);font-weight:600}
 <header>
   <h1>Mercado Livre · Qualidade · Turnos</h1>
   <select id="turnoSel" aria-label="Turno"></select>
-  <button class="ghost" id="btnNovoTurno">+ Cadastrar turno</button>
-  <button class="ghost" id="btnAdm">Entrar como ADM</button>
+  <button class="ghost" id="btnNovoTurno" style="display:none">+ Cadastrar turno</button>
+  <button class="ghost" id="btnLogin">Entrar</button>
   <button class="ghost" id="btnRefresh">Atualizar</button>
 </header>
 <nav id="tabs"></nav>
@@ -64,72 +66,75 @@ th{color:var(--muted);font-weight:600}
 <script>
 /*
   Dados compartilhados via window.GRID.state (salvos no Grid para todos os usuários).
-  Cada registro fica em uma chave própria para que gravações simultâneas não se sobrescrevam:
-    turno:<id>            → {nome, versao, admin:{nome, chave, pin}}
-    trein:<id>            → treinamento {turnoId, titulo, descricao, ts}
-    ponto:<id>            → ponto de atenção {turnoId, titulo, descricao, ts}
-    alerta:<id>           → alerta da Qualidade {turnoId, titulo, severidade, status, ts}
-    conc:<trainId>:<nome> → conclusão de treinamento (histórico) {data, hora, ts, versao}
-    log:<ts>_<id>         → ação do ADM (histórico) {acao, detalhe, pessoa, data, hora, ts}
-  Aviso: o ADM é validado no navegador (PIN). Quem consegue abrir o Grid também consegue
-  gravar o estado pela API; por isso o controle é de uso, não de segurança forte.
+  Cada registro fica em uma chave própria, para que gravações simultâneas não se sobrescrevam:
+    turno:<id>                → {nome, versao, criadoPor, ts}
+    trein:<id>                → treinamento {turnoId, titulo, descricao, criadoPor, ts}
+    ponto:<id>                → ponto de atenção {turnoId, titulo, descricao, criadoPor, ts}
+    alerta:<id>               → alerta da Qualidade {turnoId, titulo, severidade, status, registradoPor, ts}
+    rep:<turnoId>:<usuario>   → rep do turno {turnoId, usuario, adicionadoPor, ts}
+    conc:<trainId>:<usuario>  → conclusão de treinamento {pessoa, versao, data, hora, ts}
+    log:<ts>_<id>             → ação registrada {acao, detalhe, pessoa, papel, data, hora, ts}
+  Login: informar o usuário. O login é só identificação (quem fez o quê); não há senha.
 */
 
+// ADMs cadastrados automaticamente. turnos: '*' = todos os turnos; ou lista de ids.
+const USUARIOS_ADM = {
+  mrfigueiredo: {papel: 'ADM Geral', turnos: '*'},
+  matccosta:    {papel: 'ADM Geral', turnos: '*'},
+  thfirmino:    {papel: 'ADM T1',    turnos: ['t1']}
+};
+const TURNO_PADRAO = {id: 't1', nome: 'T1', versao: '1.0'};
+
 const TABS = [
-  {id:'treino',  label:'Treinamentos'},
-  {id:'pontos',  label:'Pontos de Atenção'},
-  {id:'alertas', label:'Alertas Qualidade'},
-  {id:'prod',    label:'Produtividade'},
-  {id:'hist',    label:'Histórico ADM', adm:true}
+  {id: 'treino',  label: 'Treinamentos'},
+  {id: 'pontos',  label: 'Pontos de Atenção'},
+  {id: 'alertas', label: 'Alertas Qualidade'},
+  {id: 'reps',    label: 'Reps'},
+  {id: 'prod',    label: 'Produtividade'},
+  {id: 'hist',    label: 'Histórico', adm: true}
 ];
 
-let cache = {};          // espelho do estado compartilhado
-let turnoAtual = null;   // id do turno em exibição
+let cache = {};
+let turnoAtual = null;
 let tab = 'treino';
-let admin = null;        // sessão ADM desta aba: {turnoId, nome, chave, pin}
-let nomeAtual = '';      // nome de quem está usando (para concluir/alertar)
+let sessao = null;   // {usuario, papel} após login
 
 const $ = s => document.querySelector(s);
 const val = s => (($(s) || {}).value || '').trim();
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
-const norm = s => String(s).trim().toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g,'').replace(/[^a-z0-9]+/g,'_').replace(/^_|_$/g,'');
+const norm = s => String(s).trim().toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '');
+const normUser = s => String(s).trim().toLowerCase().replace(/\s+/g, '');
 const fmtData = d => d.toLocaleDateString('pt-BR');
-const fmtHora = d => d.toLocaleTimeString('pt-BR', {hour:'2-digit', minute:'2-digit', second:'2-digit'});
+const fmtHora = d => d.toLocaleTimeString('pt-BR', {hour: '2-digit', minute: '2-digit', second: '2-digit'});
 const msgErro = e => (e && (e.detail || e.error || e.message)) || String(e);
 
-// SHA-256 com sal. Usado para PIN de ADM e para a chave do responsável.
-async function hashPin(turnoId, pin){
-  const data = new TextEncoder().encode('icqa|' + turnoId + '|' + pin);
-  const buf = await crypto.subtle.digest('SHA-256', data);
-  return [...new Uint8Array(buf)].map(b => b.toString(16).padStart(2, '0')).join('');
-}
-// Hash da chave do responsável (só o responsável conhece o código). Cadastra turnos e troca ADMs.
-const MASTER_HASH = '1d7f519345b504e506bf94945179529f2271b1b10ddf5cb77e35acddddcb5035';
-async function checarMestre(code){
-  if (await hashPin('master', code) !== MASTER_HASH) throw new Error('Chave do responsável incorreta.');
-}
-
 const turnos = () => Object.keys(cache).filter(k => k.startsWith('turno:'))
-  .map(k => ({id: k.slice(6), ...cache[k]})).sort((a,b) => a.nome.localeCompare(b.nome, 'pt-BR'));
+  .map(k => ({id: k.slice(6), ...cache[k]})).sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR'));
 const turnoObj = () => cache['turno:' + turnoAtual];
 const doTurno = pref => Object.keys(cache).filter(k => k.startsWith(pref))
-  .map(k => cache[k]).filter(x => x.turnoId === turnoAtual).sort((a,b) => b.ts - a.ts);
-const isAdm = () => {
-  const t = turnoObj();
-  return !!(admin && t && admin.turnoId === turnoAtual && t.admin.chave === admin.chave && t.admin.pin === admin.pin);
+  .map(k => cache[k]).filter(x => x.turnoId === turnoAtual).sort((a, b) => b.ts - a.ts);
+const admDe = u => USUARIOS_ADM[u] || null;
+// Pode editar o turno indicado (ADM do turno ou ADM Geral)
+const podeEditar = (turnoId = turnoAtual) => {
+  const a = sessao && admDe(sessao.usuario);
+  return !!a && (a.turnos === '*' || a.turnos.includes(turnoId));
 };
-const requireAdm = () => { if (!isAdm()) throw new Error('Entre como ADM deste turno para editar.'); };
+const requireAdm = () => { if (!podeEditar()) throw new Error('Apenas os ADMs deste turno podem editar.'); };
+const requireLogin = () => { if (!sessao) throw new Error('Faça login para continuar.'); };
 
 function toast(msg){
   const t = $('#toast'); t.textContent = msg; t.classList.add('show');
   clearTimeout(toast._t); toast._t = setTimeout(() => t.classList.remove('show'), 3000);
 }
 
-function logAdm(acao, detalhe){
+// Registro de quem fez o quê (retorna o objeto para ser somado ao gravar)
+function logAcao(acao, detalhe){
   const d = new Date();
-  return {['log:' + d.getTime() + '_' + uid()]: {tipo:'adm', turnoId: turnoAtual, acao, detalhe: detalhe || '', pessoa: admin.nome, data: fmtData(d), hora: fmtHora(d), ts: d.getTime()}};
+  return {['log:' + d.getTime() + '_' + uid()]: {tipo: 'acao', turnoId: turnoAtual, acao, detalhe: detalhe || '',
+    pessoa: sessao.usuario, papel: sessao.papel, data: fmtData(d), hora: fmtHora(d), ts: d.getTime()}};
 }
+const agoraInfo = () => { const d = new Date(); return {data: fmtData(d), hora: fmtHora(d), ts: d.getTime()}; };
 
 // Grava no estado compartilhado. Chave com valor null é removida.
 async function gravar(obj){
@@ -156,48 +161,46 @@ function render(){
   $('#turnoSel').innerHTML = ts.length
     ? ts.map(t => `<option value="${esc(t.id)}" ${t.id === turnoAtual ? 'selected' : ''}>${esc(t.nome)} · v${esc(t.versao)}</option>`).join('')
     : '<option value="">Nenhum turno cadastrado</option>';
-  $('#btnAdm').textContent = isAdm() ? 'Sair do modo ADM' : 'Entrar como ADM';
-  if (tab === 'hist' && !isAdm()) tab = 'treino';
-  $('#tabs').innerHTML = TABS.filter(t => !t.adm || isAdm())
+  const a = sessao && admDe(sessao.usuario);
+  $('#btnNovoTurno').style.display = a && a.turnos === '*' ? '' : 'none';
+  $('#btnLogin').textContent = sessao ? 'Sair (' + sessao.usuario + ')' : 'Entrar';
+  if (tab === 'hist' && !podeEditar()) tab = 'treino';
+  $('#tabs').innerHTML = TABS.filter(t => !t.adm || podeEditar())
     .map(t => `<button data-tab="${t.id}" class="${t.id === tab ? 'active' : ''}">${t.label}</button>`).join('');
   if (!turnoAtual || !turnoObj()) {
-    $('#main').innerHTML = '<div class="card empty">Cadastre o primeiro turno para começar.</div>';
+    $('#main').innerHTML = '<div class="card empty">Nenhum turno cadastrado. Um ADM precisa entrar para criar o T1.</div>';
     return;
   }
-  const views = {treino: vTreino, pontos: vPontos, alertas: vAlertas, prod: vProd, hist: vHist};
-  $('#main').innerHTML = (isAdm() ? vConfig() : '') + views[tab]();
+  const views = {treino: vTreino, pontos: vPontos, alertas: vAlertas, reps: vReps, prod: vProd, hist: vHist};
+  const aviso = sessao ? '' : '<div class="card muted">Você está em modo de consulta. Faça login para marcar conclusões, registrar alertas ou editar.</div>';
+  $('#main').innerHTML = aviso + (podeEditar() ? vConfig() : '') + views[tab]();
 }
 
 function vConfig(){
   const t = turnoObj();
   return `<div class="card">
-    <div class="row"><strong>Configurações do turno</strong><span class="badge ok">Você é o ADM: ${esc(admin.nome)}</span></div>
-    <div class="grid-form">
+    <div class="row"><strong>Configurações do turno ${esc(t.nome)}</strong><span class="badge ok">${esc(sessao.papel)}: ${esc(sessao.usuario)}</span></div>
+    <div class="row" style="margin-top:8px">
       <input id="cfgVersao" value="${esc(t.versao)}" placeholder="Versão">
-      <input id="cfgAdmNome" placeholder="Trocar administrador (nome) — opcional, só o responsável">
-      <input id="cfgAdmPin" type="password" placeholder="PIN do novo ADM (se trocar)">
-      <input id="cfgMestre" type="password" placeholder="Chave do responsável (só se trocar ADM)">
-      <div class="row"><button data-act="salvarTurno">Salvar turno</button><span class="muted">Deixe o nome vazio para manter o administrador atual.</span></div>
+      <button data-act="salvarTurno">Salvar versão</button>
     </div></div>`;
 }
 
 function vTreino(){
   const trs = doTurno('trein:');
   const concs = Object.keys(cache).filter(k => k.startsWith('conc:')).map(k => cache[k]).filter(c => c.turnoId === turnoAtual);
-  let h = `<div class="card"><div class="row">
-    <label class="muted" for="nomeAtual">Seu nome</label>
-    <input id="nomeAtual" value="${esc(nomeAtual)}" placeholder="Digite seu nome para marcar como concluído" style="flex:1;min-width:220px">
-  </div></div>`;
-  if (isAdm()) h += `<div class="card"><strong>Novo treinamento</strong>
-    <div class="grid-form"><input id="trTitulo" class="full" placeholder="Título"><textarea id="trDesc" class="full" placeholder="Descrição / material"></textarea>
+  let h = '';
+  if (podeEditar()) h += `<div class="card"><strong>Novo treinamento</strong>
+    <div class="grid-form"><input id="trTitulo" class="full" placeholder="Título">
+    <textarea id="trDesc" class="full" placeholder="Descrição / material"></textarea>
     <div class="row full"><button data-act="novoTreino">Cadastrar treinamento</button></div></div></div>`;
   if (!trs.length) h += '<div class="card empty">Nenhum treinamento cadastrado para este turno.</div>';
   trs.forEach(tr => {
-    const feitos = concs.filter(c => c.trainId === tr.id).sort((a,b) => a.ts - b.ts);
-    const meu = nomeAtual.trim() && cache['conc:' + tr.id + ':' + norm(nomeAtual)];
+    const feitos = concs.filter(c => c.trainId === tr.id).sort((a, b) => a.ts - b.ts);
+    const meu = sessao && cache['conc:' + tr.id + ':' + sessao.usuario];
     h += `<div class="card">
       <div class="row"><strong>${esc(tr.titulo)}</strong><span class="badge">${feitos.length} concluído(s)</span>
-        ${isAdm() ? `<button class="small danger" data-act="removerTreino" data-id="${tr.id}">Remover</button>` : ''}</div>
+        ${podeEditar() ? `<button class="small danger" data-act="removerTreino" data-id="${tr.id}">Remover</button>` : ''}</div>
       ${tr.descricao ? `<p class="muted">${esc(tr.descricao)}</p>` : ''}
       <div class="row" style="margin-top:8px">${meu
         ? `<span class="badge ok">Você concluiu em ${esc(meu.data)} às ${esc(meu.hora)}</span>`
@@ -212,16 +215,16 @@ function vTreino(){
 function vPontos(){
   const ps = doTurno('ponto:');
   let h = '';
-  if (isAdm()) h += `<div class="card"><strong>Novo ponto de atenção</strong>
+  if (podeEditar()) h += `<div class="card"><strong>Novo ponto de atenção</strong>
     <div class="grid-form"><input id="ptTitulo" class="full" placeholder="Título">
     <textarea id="ptDesc" class="full" placeholder="Descrição"></textarea>
     <div class="row full"><button data-act="novoPonto">Cadastrar ponto</button></div></div></div>`;
   if (!ps.length) h += '<div class="card empty">Nenhum ponto de atenção cadastrado para este turno.</div>';
   ps.forEach(p => {
     h += `<div class="card"><div class="row"><strong>${esc(p.titulo)}</strong>
-      ${isAdm() ? `<button class="small danger" data-act="removerPonto" data-id="${p.id}">Remover</button>` : ''}</div>
+      ${podeEditar() ? `<button class="small danger" data-act="removerPonto" data-id="${p.id}">Remover</button>` : ''}</div>
       ${p.descricao ? `<p class="muted">${esc(p.descricao)}</p>` : ''}
-      <div class="muted" style="font-size:12px">Cadastrado em ${esc(p.data)} às ${esc(p.hora)}</div></div>`;
+      <div class="muted" style="font-size:12px">Cadastrado por ${esc(p.criadoPor)} em ${esc(p.data)} às ${esc(p.hora)}</div></div>`;
   });
   return h;
 }
@@ -229,7 +232,6 @@ function vPontos(){
 function vAlertas(){
   const al = doTurno('alerta:');
   let h = `<div class="card"><strong>Novo alerta para o time de Qualidade</strong>
-    <div class="muted" style="font-size:12px">Usa o nome informado no topo da aba Treinamentos.</div>
     <div class="grid-form"><input id="alTitulo" class="full" placeholder="Título">
     <textarea id="alDesc" class="full" placeholder="O que aconteceu / onde"></textarea>
     <select id="alSev"><option value="Baixa">Severidade: Baixa</option><option value="Média">Severidade: Média</option><option value="Alta">Severidade: Alta</option></select>
@@ -240,15 +242,29 @@ function vAlertas(){
     h += `<div class="card"><div class="row"><strong>${esc(a.titulo)}</strong>
       <span class="badge ${sevCls}">${esc(a.severidade)}</span>
       <span class="badge ${a.status === 'resolvido' ? 'ok' : 'warn'}">${a.status === 'resolvido' ? 'Resolvido' : 'Aberto'}</span>
-      ${a.status !== 'resolvido' && isAdm() ? `<button class="small" data-act="resolverAlerta" data-id="${a.id}">Marcar como resolvido</button>` : ''}</div>
+      ${a.status !== 'resolvido' && podeEditar() ? `<button class="small" data-act="resolverAlerta" data-id="${a.id}">Marcar como resolvido</button>` : ''}</div>
       ${a.descricao ? `<p class="muted">${esc(a.descricao)}</p>` : ''}
-      <div class="muted" style="font-size:12px">Por ${esc(a.registradoPor)} em ${esc(a.data)} às ${esc(a.hora)}${a.status === 'resolvido' ? ` · resolvido por ${esc(a.resolvidoPor)} em ${esc(a.resolvidoData)} às ${esc(a.resolvidoHora)}` : ''}</div></div>`;
+      <div class="muted" style="font-size:12px">Registrado por ${esc(a.registradoPor)} em ${esc(a.data)} às ${esc(a.hora)}${a.status === 'resolvido' ? ` · resolvido por ${esc(a.resolvidoPor)} em ${esc(a.resolvidoData)} às ${esc(a.resolvidoHora)}` : ''}</div></div>`;
   });
   return h;
 }
 
+function vReps(){
+  const reps = doTurno('rep:');
+  let h = '';
+  if (podeEditar()) h += `<div class="card"><strong>Adicionar rep ao turno ${esc(turnoObj().nome)}</strong>
+    <div class="row" style="margin-top:8px"><input id="repUsuario" placeholder="Usuário do rep (ex.: nome.sobrenome)" style="flex:1;min-width:220px">
+    <button data-act="novoRep">Adicionar rep</button></div></div>`;
+  h += `<div class="card"><strong>Reps do turno ${esc(turnoObj().nome)}</strong> <span class="badge">${reps.length}</span>`;
+  if (!reps.length) h += '<p class="muted">Nenhum rep cadastrado ainda.</p>';
+  else h += `<table style="margin-top:8px"><tr><th>Rep</th><th>Adicionado por</th><th>Data</th><th>Hora</th><th></th></tr>
+    ${reps.map(r => `<tr><td>${esc(r.usuario)}</td><td>${esc(r.adicionadoPor)}</td><td>${esc(r.data)}</td><td>${esc(r.hora)}</td>
+    <td>${podeEditar() ? `<button class="small danger" data-act="removerRep" data-id="${esc(r.usuario)}">Remover</button>` : ''}</td></tr>`).join('')}</table>`;
+  return h + '</div>';
+}
+
 function vProd(){
-  const tr = doTurno('trein:'), al = doTurno('alerta:'), pt = doTurno('ponto:');
+  const tr = doTurno('trein:'), al = doTurno('alerta:'), pt = doTurno('ponto:'), reps = doTurno('rep:');
   const conc = Object.keys(cache).filter(k => k.startsWith('conc:')).map(k => cache[k]).filter(c => c.turnoId === turnoAtual);
   const abertos = al.filter(a => a.status !== 'resolvido');
   const resolvidos = al.length - abertos.length;
@@ -258,14 +274,13 @@ function vProd(){
   const ranking = Object.entries(pessoas).sort((a, b) => b[1] - a[1]).slice(0, 10);
   const media = tr.length ? (conc.length / tr.length).toFixed(1) : '0';
   const taxa = al.length ? Math.round(resolvidos / al.length * 100) : 0;
-  const kpi = (label, valor, sub) => `<div class="card" style="flex:1 1 150px;margin:0">
-    <div class="muted" style="font-size:12px">${label}</div>
-    <div style="font-size:26px;font-weight:700;color:var(--brand)">${valor}</div>
+  const kpi = (label, valor, sub) => `<div class="card kpi">
+    <div class="muted" style="font-size:12px">${label}</div><div class="v">${valor}</div>
     ${sub ? `<div class="muted" style="font-size:12px">${sub}</div>` : ''}</div>`;
   let h = `<div class="row" style="margin-bottom:12px;align-items:stretch">
     ${kpi('Treinamentos', tr.length)}
     ${kpi('Conclusões', conc.length, 'média ' + media + ' por treinamento')}
-    ${kpi('Pessoas que concluíram', Object.keys(pessoas).length)}
+    ${kpi('Reps cadastrados', reps.length)}
     ${kpi('Pontos de atenção', pt.length)}
     ${kpi('Alertas abertos', abertos.length, altaAberta ? altaAberta + ' de severidade Alta' : 'nenhum de severidade Alta')}
     ${kpi('Taxa de resolução', taxa + '%', resolvidos + ' de ' + al.length + ' resolvidos')}</div>`;
@@ -276,104 +291,108 @@ function vProd(){
   const linhas = turnos().map(t => {
     const nTr = Object.keys(cache).filter(k => k.startsWith('trein:') && cache[k].turnoId === t.id).length;
     const nC = Object.keys(cache).filter(k => k.startsWith('conc:') && cache[k].turnoId === t.id).length;
+    const nR = Object.keys(cache).filter(k => k.startsWith('rep:') && cache[k].turnoId === t.id).length;
     const alT = Object.keys(cache).filter(k => k.startsWith('alerta:') && cache[k].turnoId === t.id).map(k => cache[k]);
     const ab = alT.filter(a => a.status !== 'resolvido').length;
-    return `<tr><td>${esc(t.nome)}</td><td>${esc(t.versao)}</td><td>${nTr}</td><td>${nC}</td><td>${ab}</td><td>${alT.length - ab}</td></tr>`;
+    return `<tr><td>${esc(t.nome)}</td><td>${esc(t.versao)}</td><td>${nTr}</td><td>${nC}</td><td>${nR}</td><td>${ab}</td><td>${alT.length - ab}</td></tr>`;
   }).join('');
   h += `<div class="card"><strong>Comparativo entre turnos</strong>
-    <table style="margin-top:8px"><tr><th>Turno</th><th>Versão</th><th>Treinamentos</th><th>Conclusões</th><th>Alertas abertos</th><th>Resolvidos</th></tr>${linhas}</table></div>`;
+    <table style="margin-top:8px"><tr><th>Turno</th><th>Versão</th><th>Treinamentos</th><th>Conclusões</th><th>Reps</th><th>Alertas abertos</th><th>Resolvidos</th></tr>${linhas}</table></div>`;
   return h;
 }
 
 function vHist(){
   const itens = Object.keys(cache).filter(k => /^(conc|log):/.test(k))
-    .map(k => cache[k]).filter(x => x.turnoId === turnoAtual).sort((a,b) => b.ts - a.ts);
+    .map(k => cache[k]).filter(x => x.turnoId === turnoAtual).sort((a, b) => b.ts - a.ts);
   if (!itens.length) return '<div class="card empty">Ainda não há registros neste turno.</div>';
   return `<div class="card"><table>
-    <tr><th>Data</th><th>Hora</th><th>Tipo</th><th>Pessoa</th><th>Detalhe</th></tr>
-    ${itens.map(x => x.tipo === 'adm'
-      ? `<tr><td>${esc(x.data)}</td><td>${esc(x.hora)}</td><td>Ação ADM</td><td>${esc(x.pessoa)}</td><td>${esc(x.acao)}${x.detalhe ? ': ' + esc(x.detalhe) : ''}</td></tr>`
-      : `<tr><td>${esc(x.data)}</td><td>${esc(x.hora)}</td><td>Conclusão</td><td>${esc(x.pessoa)}</td><td>${esc(x.titulo)} (versão ${esc(x.versao)})</td></tr>`).join('')}
+    <tr><th>Data</th><th>Hora</th><th>Quem</th><th>O que fez</th><th>Detalhe</th></tr>
+    ${itens.map(x => x.tipo === 'conclusao'
+      ? `<tr><td>${esc(x.data)}</td><td>${esc(x.hora)}</td><td>${esc(x.pessoa)}</td><td>Concluiu treinamento</td><td>${esc(x.titulo)} (versão ${esc(x.versao)})</td></tr>`
+      : `<tr><td>${esc(x.data)}</td><td>${esc(x.hora)}</td><td>${esc(x.pessoa)}${x.papel ? ' <span class="muted">(' + esc(x.papel) + ')</span>' : ''}</td><td>${esc(x.acao)}</td><td>${esc(x.detalhe)}</td></tr>`).join('')}
     </table></div>`;
 }
 
 /* ---------- Ações ---------- */
 const ACOES = {
   async concluir(id){
-    const nome = nomeAtual.trim();
-    if (!nome) throw new Error('Digite seu nome no campo do topo.');
+    requireLogin();
     const tr = cache['trein:' + id];
     if (!tr) throw new Error('Treinamento não encontrado.');
-    const chave = 'conc:' + id + ':' + norm(nome);
-    if (cache[chave]) throw new Error('Esse treinamento já foi concluído por você.');
-    const d = new Date();
-    await gravar({[chave]: {tipo:'conclusao', turnoId: turnoAtual, trainId: id, titulo: tr.titulo, pessoa: nome,
-      versao: turnoObj().versao, data: fmtData(d), hora: fmtHora(d), ts: d.getTime()}});
-    toast('Conclusão registrada');
+    const chave = 'conc:' + id + ':' + sessao.usuario;
+    if (cache[chave]) throw new Error('Você já concluiu este treinamento.');
+    const info = agoraInfo();
+    await gravar({[chave]: {tipo: 'conclusao', turnoId: turnoAtual, trainId: id, titulo: tr.titulo, pessoa: sessao.usuario,
+      papel: sessao.papel, versao: turnoObj().versao, ...info}});
+    toast('Conclusão registrada para ' + sessao.usuario);
   },
   async novoTreino(){
     requireAdm();
     const titulo = val('#trTitulo'), descricao = val('#trDesc');
     if (!titulo) throw new Error('Informe o título.');
     const id = uid();
-    await gravar({['trein:' + id]: {id, turnoId: turnoAtual, titulo, descricao, ts: Date.now()},
-      ...logAdm('Criou treinamento', titulo)});
+    await gravar({['trein:' + id]: {id, turnoId: turnoAtual, titulo, descricao, criadoPor: sessao.usuario, ts: Date.now()},
+      ...logAcao('Criou treinamento', titulo)});
     toast('Treinamento cadastrado');
   },
   async removerTreino(id){
     requireAdm();
     const tr = cache['trein:' + id];
-    await gravar({['trein:' + id]: null, ...logAdm('Removeu treinamento', tr?.titulo || id)});
+    await gravar({['trein:' + id]: null, ...logAcao('Removeu treinamento', tr?.titulo || id)});
   },
   async novoPonto(){
     requireAdm();
     const titulo = val('#ptTitulo'), descricao = val('#ptDesc');
     if (!titulo) throw new Error('Informe o título.');
-    const d = new Date(), id = uid();
-    await gravar({['ponto:' + id]: {id, turnoId: turnoAtual, titulo, descricao, data: fmtData(d), hora: fmtHora(d), ts: d.getTime()},
-      ...logAdm('Criou ponto de atenção', titulo)});
+    const id = uid(), info = agoraInfo();
+    await gravar({['ponto:' + id]: {id, turnoId: turnoAtual, titulo, descricao, criadoPor: sessao.usuario, ...info},
+      ...logAcao('Criou ponto de atenção', titulo)});
     toast('Ponto cadastrado');
   },
   async removerPonto(id){
     requireAdm();
     const p = cache['ponto:' + id];
-    await gravar({['ponto:' + id]: null, ...logAdm('Removeu ponto de atenção', p?.titulo || id)});
+    await gravar({['ponto:' + id]: null, ...logAcao('Removeu ponto de atenção', p?.titulo || id)});
   },
   async novoAlerta(){
-    const nome = nomeAtual.trim();
-    if (!nome) throw new Error('Digite seu nome no campo do topo da aba Treinamentos.');
+    requireLogin();
     const titulo = val('#alTitulo'), descricao = val('#alDesc'), sev = val('#alSev') || 'Baixa';
     if (!titulo) throw new Error('Informe o título do alerta.');
-    const d = new Date(), id = uid();
+    const id = uid(), info = agoraInfo();
     await gravar({['alerta:' + id]: {id, turnoId: turnoAtual, titulo, descricao, severidade: sev, status: 'aberto',
-      registradoPor: nome, data: fmtData(d), hora: fmtHora(d), ts: d.getTime()}});
+      registradoPor: sessao.usuario, ...info}, ...logAcao('Registrou alerta', titulo + ' (' + sev + ')')});
     toast('Alerta registrado para a Qualidade');
   },
   async resolverAlerta(id){
     requireAdm();
     const a = cache['alerta:' + id];
     if (!a) throw new Error('Alerta não encontrado.');
-    const d = new Date();
-    await gravar({['alerta:' + id]: {...a, status: 'resolvido', resolvidoPor: admin.nome,
-      resolvidoData: fmtData(d), resolvidoHora: fmtHora(d)}, ...logAdm('Resolveu alerta', a.titulo)});
+    const info = agoraInfo();
+    await gravar({['alerta:' + id]: {...a, status: 'resolvido', resolvidoPor: sessao.usuario,
+      resolvidoData: info.data, resolvidoHora: info.hora}, ...logAcao('Resolveu alerta', a.titulo)});
     toast('Alerta resolvido');
+  },
+  async novoRep(){
+    requireAdm();
+    const u = normUser(val('#repUsuario'));
+    if (!u) throw new Error('Informe o usuário do rep.');
+    const chave = 'rep:' + turnoAtual + ':' + u;
+    if (cache[chave]) throw new Error(u + ' já é rep deste turno.');
+    await gravar({[chave]: {turnoId: turnoAtual, usuario: u, adicionadoPor: sessao.usuario, ...agoraInfo()},
+      ...logAcao('Adicionou rep', u)});
+    toast('Rep ' + u + ' adicionado');
+  },
+  async removerRep(u){
+    requireAdm();
+    await gravar({['rep:' + turnoAtual + ':' + u]: null, ...logAcao('Removeu rep', u)});
   },
   async salvarTurno(){
     requireAdm();
-    const t = turnoObj();
-    const versao = val('#cfgVersao'), novoNome = val('#cfgAdmNome'), novoPin = val('#cfgAdmPin');
+    const versao = val('#cfgVersao');
     if (!versao) throw new Error('Informe a versão.');
-    const novo = {...t, versao};
-    if (novoNome) {
-      await checarMestre(val('#cfgMestre'));
-      if (!norm(novoNome)) throw new Error('Nome do novo ADM inválido.');
-      if (novoPin.length < 4) throw new Error('PIN do novo ADM deve ter ao menos 4 caracteres.');
-      novo.admin = {nome: novoNome, chave: norm(novoNome), pin: await hashPin(turnoAtual, novoPin)};
-    }
-    const detalhe = (versao !== t.versao ? 'versão ' + versao + '; ' : '') + (novoNome ? 'novo ADM: ' + novoNome : '');
-    await gravar({['turno:' + turnoAtual]: novo, ...logAdm('Atualizou turno', detalhe)});
-    if (novoNome) { admin = null; render(); toast('Administrador trocado. Entre com o novo ADM.'); }
-    else toast('Turno atualizado');
+    const t = turnoObj();
+    await gravar({['turno:' + turnoAtual]: {...t, versao}, ...logAcao('Atualizou versão', 'v' + versao)});
+    toast('Versão atualizada');
   }
 };
 
@@ -390,39 +409,38 @@ function abrirModal(html, ok){
 }
 function fecharModal(){ $('#modal').classList.remove('open'); }
 
-function modalNovoTurno(){
-  abrirModal(`<h3>Cadastrar turno</h3>
-    <input id="mNome" placeholder="Nome do turno (ex.: Manhã)">
-    <input id="mVersao" placeholder="Versão (ex.: 1.0)">
-    <input id="mAdmNome" placeholder="Nome do administrador (ADM)">
-    <input id="mPin" type="password" placeholder="PIN do ADM (mín. 4 caracteres)">
-    <input id="mMestre" type="password" placeholder="Chave do responsável">`, async () => {
-      await checarMestre(val('#mMestre'));
-      const nome = val('#mNome'), versao = val('#mVersao'), adm = val('#mAdmNome'), pin = val('#mPin');
-      const id = norm(nome);
-      if (!id) throw new Error('Informe o nome do turno.');
-      if (!versao) throw new Error('Informe a versão.');
-      if (!norm(adm)) throw new Error('Informe o administrador.');
-      if (pin.length < 4) throw new Error('PIN deve ter ao menos 4 caracteres.');
-      if (cache['turno:' + id]) throw new Error('Já existe um turno com esse nome.');
-      const adminObj = {nome: adm, chave: norm(adm), pin: await hashPin(id, pin)};
-      await gravar({['turno:' + id]: {nome, versao, admin: adminObj, criadoEm: new Date().toISOString()}});
-      turnoAtual = id; render(); toast('Turno cadastrado. Entre como ADM para editar.');
+function modalLogin(){
+  abrirModal(`<h3>Entrar</h3>
+    <div class="muted">Informe seu usuário. Suas ações ficam registradas com esse nome.</div>
+    <input id="mUsuario" placeholder="Usuário (ex.: mrfigueiredo)">`, async () => {
+      const u = normUser(val('#mUsuario'));
+      if (!u) throw new Error('Informe o usuário.');
+      const a = admDe(u);
+      sessao = {usuario: u, papel: a ? a.papel : 'Usuário'};
+      if (a && !cache['turno:' + TURNO_PADRAO.id]) {
+        await gravar({['turno:' + TURNO_PADRAO.id]: {nome: TURNO_PADRAO.nome, versao: TURNO_PADRAO.versao, criadoPor: 'sistema', ts: Date.now()}});
+      }
+      if (!turnoObj()) turnoAtual = turnos()[0]?.id ?? null;
+      render();
+      toast('Logado como ' + u + ' (' + sessao.papel + ')');
   });
 }
 
-function modalLogin(){
-  if (!turnos().length) return toast('Cadastre um turno primeiro.');
-  abrirModal(`<h3>Entrar como ADM</h3>
-    <select id="mTurno">${turnos().map(t => `<option value="${esc(t.id)}" ${t.id === turnoAtual ? 'selected' : ''}>${esc(t.nome)}</option>`).join('')}</select>
-    <input id="mNome" placeholder="Nome do administrador">
-    <input id="mPin" type="password" placeholder="PIN">`, async () => {
-      const tid = val('#mTurno'), t = cache['turno:' + tid];
-      if (!t) throw new Error('Turno não encontrado.');
-      if (t.admin.chave !== norm(val('#mNome')) || t.admin.pin !== await hashPin(tid, val('#mPin')))
-        throw new Error('Nome ou PIN incorretos.');
-      admin = {turnoId: tid, nome: t.admin.nome, chave: t.admin.chave, pin: t.admin.pin};
-      turnoAtual = tid; render(); toast('Modo ADM ativo');
+function modalNovoTurno(){
+  abrirModal(`<h3>Cadastrar turno</h3>
+    <input id="mNome" placeholder="Nome do turno (ex.: T2)">
+    <input id="mVersao" placeholder="Versão (ex.: 1.0)">`, async () => {
+      requireLogin();
+      const a = admDe(sessao.usuario);
+      if (!a || a.turnos !== '*') throw new Error('Apenas ADM Geral cadastra turnos.');
+      const nome = val('#mNome'), versao = val('#mVersao');
+      const id = norm(nome);
+      if (!id) throw new Error('Informe o nome do turno.');
+      if (!versao) throw new Error('Informe a versão.');
+      if (cache['turno:' + id]) throw new Error('Já existe um turno com esse nome.');
+      await gravar({['turno:' + id]: {nome, versao, criadoPor: sessao.usuario, ts: Date.now()},
+        ...logAcao('Cadastrou turno', nome + ' v' + versao)});
+      turnoAtual = id; render(); toast('Turno cadastrado');
   });
 }
 
@@ -432,18 +450,18 @@ $('#tabs').addEventListener('click', e => {
   if (b) { tab = b.dataset.tab; render(); }
 });
 $('#turnoSel').addEventListener('change', e => { turnoAtual = e.target.value; render(); });
-$('#btnNovoTurno').onclick = modalNovoTurno;
-$('#btnAdm').onclick = () => {
-  if (isAdm()) { admin = null; render(); toast('Modo ADM encerrado'); }
+$('#btnNovoTurno').onclick = () => { if (!sessao) modalLogin(); else modalNovoTurno(); };
+$('#btnLogin').onclick = () => {
+  if (sessao) { sessao = null; tab = 'treino'; render(); toast('Sessão encerrada'); }
   else modalLogin();
 };
 $('#btnRefresh').onclick = () => carregar().then(() => toast('Atualizado'));
-$('#main').addEventListener('input', e => { if (e.target.id === 'nomeAtual') nomeAtual = e.target.value; });
 $('#main').addEventListener('click', async e => {
   const b = e.target.closest('[data-act]');
   if (!b) return;
-  if (b.dataset.act === 'removerTreino' || b.dataset.act === 'removerPonto') {
-    if (b.dataset.arm !== '1') { b.dataset.arm = '1'; b.textContent = 'Confirmar remoção'; return; }
+  if (!sessao) { modalLogin(); return; }
+  if (['removerTreino', 'removerPonto', 'removerRep'].includes(b.dataset.act) && b.dataset.arm !== '1') {
+    b.dataset.arm = '1'; b.textContent = 'Confirmar remoção'; return;
   }
   b.disabled = true;
   try { await ACOES[b.dataset.act](b.dataset.id); }
@@ -451,8 +469,11 @@ $('#main').addEventListener('click', async e => {
 });
 
 /* ---------- Início ---------- */
-if (window.GRID && window.GRID.state) carregar();
-else { $('#main').innerHTML = '<div class="card empty">Este painel precisa ser aberto pelo Grid (estado compartilhado indisponível).</div>'; }
+if (window.GRID && window.GRID.state) {
+  carregar().then(() => { if (!sessao) modalLogin(); });
+} else {
+  $('#main').innerHTML = '<div class="card empty">Este painel precisa ser aberto pelo Grid (estado compartilhado indisponível).</div>';
+}
 </script>
 </body>
 </html>
