@@ -71,7 +71,6 @@ th{color:var(--muted);font-weight:600}
     trein:<id>                → treinamento {turnoId, titulo, descricao, criadoPor, ts}
     ponto:<id>                → ponto de atenção {turnoId, titulo, descricao, criadoPor, ts}
     alerta:<id>               → alerta da Qualidade {turnoId, titulo, severidade, status, registradoPor, ts}
-    rep:<turnoId>:<usuario>   → rep do turno {turnoId, usuario, adicionadoPor, ts}
     conc:<trainId>:<usuario>  → conclusão de treinamento {pessoa, versao, data, hora, ts}
     log:<ts>_<id>             → ação registrada {acao, detalhe, pessoa, papel, data, hora, ts}
   Login: informar o usuário. Só os usuários listados em USUARIOS_ADM podem editar.
@@ -89,7 +88,6 @@ const TABS = [
   {id: 'treino',  label: 'Treinamentos'},
   {id: 'pontos',  label: 'Pontos de Atenção'},
   {id: 'alertas', label: 'Alertas Qualidade'},
-  {id: 'reps',    label: 'Reps'},
   {id: 'prod',    label: 'Produtividade'},
   {id: 'hist',    label: 'Histórico', adm: true}
 ];
@@ -156,10 +154,6 @@ async function carregar(){
 }
 
 /* ---------- Render ---------- */
-// Leva o ADM para a aba Reps quando o turno ainda não tem reps
-function pedirReps(){
-  if (podeEditar() && !doTurno('rep:').length) tab = 'reps';
-}
 function render(){
   const ts = turnos();
   $('#turnoSel').innerHTML = ts.length
@@ -175,10 +169,9 @@ function render(){
     $('#main').innerHTML = '<div class="card empty">Nenhum turno cadastrado. Um ADM precisa entrar para criar o T1.</div>';
     return;
   }
-  const views = {treino: vTreino, pontos: vPontos, alertas: vAlertas, reps: vReps, prod: vProd, hist: vHist};
+  const views = {treino: vTreino, pontos: vPontos, alertas: vAlertas, prod: vProd, hist: vHist};
   let aviso = '';
   if (!sessao) aviso = '<div class="card muted">Você está em modo de consulta. Faça login para marcar suas conclusões.</div>';
-  else if (podeEditar() && !doTurno('rep:').length) aviso = `<div class="card" style="border-color:var(--warn)"><strong>Cadastre os reps do turno ${esc(turnoObj().nome)}</strong><div class="muted">Este turno ainda não tem reps. Cadastre-os na aba Reps.</div></div>`;
   $('#main').innerHTML = aviso + (podeEditar() ? vConfig() : '') + views[tab]();
 }
 
@@ -255,22 +248,8 @@ function vAlertas(){
   return h;
 }
 
-function vReps(){
-  const reps = doTurno('rep:');
-  let h = '';
-  if (podeEditar()) h += `<div class="card"><strong>Adicionar rep ao turno ${esc(turnoObj().nome)}</strong>
-    <div class="row" style="margin-top:8px"><input id="repUsuario" placeholder="Usuário do rep (ex.: nome.sobrenome)" style="flex:1;min-width:220px">
-    <button data-act="novoRep">Adicionar rep</button></div></div>`;
-  h += `<div class="card"><strong>Reps do turno ${esc(turnoObj().nome)}</strong> <span class="badge">${reps.length}</span>`;
-  if (!reps.length) h += '<p class="muted">Nenhum rep cadastrado ainda.</p>';
-  else h += `<table style="margin-top:8px"><tr><th>Rep</th><th>Adicionado por</th><th>Data</th><th>Hora</th><th></th></tr>
-    ${reps.map(r => `<tr><td>${esc(r.usuario)}</td><td>${esc(r.adicionadoPor)}</td><td>${esc(r.data)}</td><td>${esc(r.hora)}</td>
-    <td>${podeEditar() ? `<button class="small danger" data-act="removerRep" data-id="${esc(r.usuario)}">Remover</button>` : ''}</td></tr>`).join('')}</table>`;
-  return h + '</div>';
-}
-
 function vProd(){
-  const tr = doTurno('trein:'), al = doTurno('alerta:'), pt = doTurno('ponto:'), reps = doTurno('rep:');
+  const tr = doTurno('trein:'), al = doTurno('alerta:'), pt = doTurno('ponto:');
   const conc = Object.keys(cache).filter(k => k.startsWith('conc:')).map(k => cache[k]).filter(c => c.turnoId === turnoAtual);
   const abertos = al.filter(a => a.status !== 'resolvido');
   const resolvidos = al.length - abertos.length;
@@ -286,7 +265,6 @@ function vProd(){
   let h = `<div class="row" style="margin-bottom:12px;align-items:stretch">
     ${kpi('Treinamentos', tr.length)}
     ${kpi('Conclusões', conc.length, 'média ' + media + ' por treinamento')}
-    ${kpi('Reps cadastrados', reps.length)}
     ${kpi('Pontos de atenção', pt.length)}
     ${kpi('Alertas abertos', abertos.length, altaAberta ? altaAberta + ' de severidade Alta' : 'nenhum de severidade Alta')}
     ${kpi('Taxa de resolução', taxa + '%', resolvidos + ' de ' + al.length + ' resolvidos')}</div>`;
@@ -297,13 +275,12 @@ function vProd(){
   const linhas = turnos().map(t => {
     const nTr = Object.keys(cache).filter(k => k.startsWith('trein:') && cache[k].turnoId === t.id).length;
     const nC = Object.keys(cache).filter(k => k.startsWith('conc:') && cache[k].turnoId === t.id).length;
-    const nR = Object.keys(cache).filter(k => k.startsWith('rep:') && cache[k].turnoId === t.id).length;
     const alT = Object.keys(cache).filter(k => k.startsWith('alerta:') && cache[k].turnoId === t.id).map(k => cache[k]);
     const ab = alT.filter(a => a.status !== 'resolvido').length;
-    return `<tr><td>${esc(t.nome)}</td><td>${esc(t.versao)}</td><td>${nTr}</td><td>${nC}</td><td>${nR}</td><td>${ab}</td><td>${alT.length - ab}</td></tr>`;
+    return `<tr><td>${esc(t.nome)}</td><td>${esc(t.versao)}</td><td>${nTr}</td><td>${nC}</td><td>${ab}</td><td>${alT.length - ab}</td></tr>`;
   }).join('');
   h += `<div class="card"><strong>Comparativo entre turnos</strong>
-    <table style="margin-top:8px"><tr><th>Turno</th><th>Versão</th><th>Treinamentos</th><th>Conclusões</th><th>Reps</th><th>Alertas abertos</th><th>Resolvidos</th></tr>${linhas}</table></div>`;
+    <table style="margin-top:8px"><tr><th>Turno</th><th>Versão</th><th>Treinamentos</th><th>Conclusões</th><th>Alertas abertos</th><th>Resolvidos</th></tr>${linhas}</table></div>`;
   return h;
 }
 
@@ -378,20 +355,6 @@ const ACOES = {
       resolvidoData: info.data, resolvidoHora: info.hora}, ...logAcao('Resolveu alerta', a.titulo)});
     toast('Alerta resolvido');
   },
-  async novoRep(){
-    requireAdm();
-    const u = normUser(val('#repUsuario'));
-    if (!u) throw new Error('Informe o usuário do rep.');
-    const chave = 'rep:' + turnoAtual + ':' + u;
-    if (cache[chave]) throw new Error(u + ' já é rep deste turno.');
-    await gravar({[chave]: {turnoId: turnoAtual, usuario: u, adicionadoPor: sessao.usuario, ...agoraInfo()},
-      ...logAcao('Adicionou rep', u)});
-    toast('Rep ' + u + ' adicionado');
-  },
-  async removerRep(u){
-    requireAdm();
-    await gravar({['rep:' + turnoAtual + ':' + u]: null, ...logAcao('Removeu rep', u)});
-  },
   async salvarTurno(){
     requireAdm();
     const versao = val('#cfgVersao');
@@ -424,7 +387,6 @@ async function entrar(usuario){
     await gravar({['turno:' + TURNO_PADRAO.id]: {nome: TURNO_PADRAO.nome, versao: TURNO_PADRAO.versao, criadoPor: 'sistema', ts: Date.now()}});
   }
   if (!turnoObj()) turnoAtual = turnos()[0]?.id ?? null;
-  pedirReps();
   render();
   return sessao;
 }
@@ -461,7 +423,7 @@ $('#tabs').addEventListener('click', e => {
   const b = e.target.closest('[data-tab]');
   if (b) { tab = b.dataset.tab; render(); }
 });
-$('#turnoSel').addEventListener('change', e => { turnoAtual = e.target.value; pedirReps(); render(); });
+$('#turnoSel').addEventListener('change', e => { turnoAtual = e.target.value; render(); });
 $('#btnNovoTurno').onclick = () => { if (!sessao) modalLogin(); else modalNovoTurno(); };
 $('#btnLogin').onclick = () => {
   if (sessao) { sessao = null; tab = 'treino'; render(); toast('Sessão encerrada'); }
@@ -472,7 +434,7 @@ $('#main').addEventListener('click', async e => {
   const b = e.target.closest('[data-act]');
   if (!b) return;
   if (!sessao) { modalLogin(); return; }
-  if (['removerTreino', 'removerPonto', 'removerRep'].includes(b.dataset.act) && b.dataset.arm !== '1') {
+  if (['removerTreino', 'removerPonto'].includes(b.dataset.act) && b.dataset.arm !== '1') {
     b.dataset.arm = '1'; b.textContent = 'Confirmar remoção'; return;
   }
   b.disabled = true;
@@ -494,11 +456,9 @@ const ICQA = {
   ICQA.versao("2.0", "t1")                  muda a versão do turno (2º argumento = id; opcional)
   ICQA.treinamento("Título", "Descrição", "t1")
   ICQA.ponto("Título", "Descrição", "t1")
-  ICQA.rep("usuario.rep", "t1")             adiciona rep
-  ICQA.removerRep("usuario.rep", "t1")
   ICQA.editar("treinamento", ID, {titulo:"novo"}, "t1")   tipos: treinamento | ponto | alerta
   ICQA.remover("treinamento", ID, "t1")
-  ICQA.subir([ {tipo:"treinamento", titulo:"...", descricao:"..."}, {tipo:"rep", usuario:"..."}, {tipo:"ponto", titulo:"..."} ], "t1")
+  ICQA.subir([ {tipo:"treinamento", titulo:"...", descricao:"..."}, {tipo:"ponto", titulo:"..."} ], "t1")
   ICQA.exportar("t1")                       devolve o JSON do turno (backup)
   ICQA.estado()                             estado bruto compartilhado`);
     return 'Comandos listados acima.';
@@ -530,20 +490,6 @@ const ICQA = {
   },
   async ponto(titulo, descricao = '', turnoId){
     return (await criarItem('ponto', 'Criou ponto de atenção (console)', {titulo, descricao}, turnoId, titulo)).id;
-  },
-  async rep(usuario, turnoId){
-    const alvo = checar(turnoId), u = normUser(usuario);
-    if (!u) throw new Error('Informe o usuário.');
-    const chave = 'rep:' + alvo + ':' + u;
-    if (cache[chave]) throw new Error(u + ' já é rep de ' + alvo + '.');
-    await gravar({[chave]: {turnoId: alvo, usuario: u, adicionadoPor: sessao.usuario, ...agoraInfo()},
-      ...logAcao('Adicionou rep (console)', u, alvo)});
-    return 'Rep ' + u + ' adicionado a ' + alvo;
-  },
-  async removerRep(usuario, turnoId){
-    const alvo = checar(turnoId), u = normUser(usuario);
-    await gravar({['rep:' + alvo + ':' + u]: null, ...logAcao('Removeu rep (console)', u, alvo)});
-    return 'Rep ' + u + ' removido de ' + alvo;
   },
   async editar(tipo, id, campos, turnoId){
     const alvo = checar(turnoId), prefixo = PREFIXO[tipo];
@@ -579,10 +525,6 @@ const ICQA = {
         const id = uid();
         obj['alerta:' + id] = {id, turnoId: alvo, titulo: it.titulo, descricao: it.descricao || '', severidade: it.severidade || 'Baixa',
           status: 'aberto', registradoPor: sessao.usuario, ...info};
-      } else if (tipo === 'rep') {
-        const u = normUser(it.usuario || '');
-        if (!u) throw new Error('Rep sem usuário.');
-        obj['rep:' + alvo + ':' + u] = {turnoId: alvo, usuario: u, adicionadoPor: sessao.usuario, ...info};
       } else throw new Error('Tipo inválido no item: ' + tipo);
       n++;
     }
@@ -593,7 +535,7 @@ const ICQA = {
     const alvo = checar(turnoId, false);
     const pega = pref => Object.keys(cache).filter(k => k.startsWith(pref) && cache[k].turnoId === alvo).map(k => cache[k]);
     const dados = {turno: {id: alvo, ...cache['turno:' + alvo]},
-      treinamentos: pega('trein:'), pontos: pega('ponto:'), alertas: pega('alerta:'), reps: pega('rep:'),
+      treinamentos: pega('trein:'), pontos: pega('ponto:'), alertas: pega('alerta:'),
       conclusoes: Object.keys(cache).filter(k => k.startsWith('conc:') && cache[k].turnoId === alvo).map(k => cache[k])};
     console.log(JSON.stringify(dados, null, 2));
     return dados;
