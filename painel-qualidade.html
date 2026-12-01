@@ -156,6 +156,10 @@ async function carregar(){
 }
 
 /* ---------- Render ---------- */
+// Leva o ADM para a aba Reps quando o turno ainda não tem reps
+function pedirReps(){
+  if (podeEditar() && !doTurno('rep:').length) tab = 'reps';
+}
 function render(){
   const ts = turnos();
   $('#turnoSel').innerHTML = ts.length
@@ -172,7 +176,9 @@ function render(){
     return;
   }
   const views = {treino: vTreino, pontos: vPontos, alertas: vAlertas, reps: vReps, prod: vProd, hist: vHist};
-  const aviso = sessao ? '' : '<div class="card muted">Você está em modo de consulta. Faça login para marcar conclusões, registrar alertas ou editar.</div>';
+  let aviso = '';
+  if (!sessao) aviso = '<div class="card muted">Você está em modo de consulta. Faça login para marcar suas conclusões.</div>';
+  else if (podeEditar() && !doTurno('rep:').length) aviso = `<div class="card" style="border-color:var(--warn)"><strong>Cadastre os reps do turno ${esc(turnoObj().nome)}</strong><div class="muted">Este turno ainda não tem reps. Cadastre-os na aba Reps.</div></div>`;
   $('#main').innerHTML = aviso + (podeEditar() ? vConfig() : '') + views[tab]();
 }
 
@@ -231,11 +237,11 @@ function vPontos(){
 
 function vAlertas(){
   const al = doTurno('alerta:');
-  let h = `<div class="card"><strong>Novo alerta para o time de Qualidade</strong>
+  let h = podeEditar() ? `<div class="card"><strong>Novo alerta para o time de Qualidade</strong>
     <div class="grid-form"><input id="alTitulo" class="full" placeholder="Título">
     <textarea id="alDesc" class="full" placeholder="O que aconteceu / onde"></textarea>
     <select id="alSev"><option value="Baixa">Severidade: Baixa</option><option value="Média">Severidade: Média</option><option value="Alta">Severidade: Alta</option></select>
-    <div class="row"><button data-act="novoAlerta">Registrar alerta</button></div></div></div>`;
+    <div class="row"><button data-act="novoAlerta">Registrar alerta</button></div></div></div>` : '';
   if (!al.length) h += '<div class="card empty">Nenhum alerta registrado para este turno.</div>';
   al.forEach(a => {
     const sevCls = a.severidade === 'Alta' ? 'crit' : a.severidade === 'Média' ? 'warn' : '';
@@ -355,7 +361,7 @@ const ACOES = {
     await gravar({['ponto:' + id]: null, ...logAcao('Removeu ponto de atenção', p?.titulo || id)});
   },
   async novoAlerta(){
-    requireLogin();
+    requireAdm();
     const titulo = val('#alTitulo'), descricao = val('#alDesc'), sev = val('#alSev') || 'Baixa';
     if (!titulo) throw new Error('Informe o título do alerta.');
     const id = uid(), info = agoraInfo();
@@ -418,6 +424,7 @@ async function entrar(usuario){
     await gravar({['turno:' + TURNO_PADRAO.id]: {nome: TURNO_PADRAO.nome, versao: TURNO_PADRAO.versao, criadoPor: 'sistema', ts: Date.now()}});
   }
   if (!turnoObj()) turnoAtual = turnos()[0]?.id ?? null;
+  pedirReps();
   render();
   return sessao;
 }
@@ -454,7 +461,7 @@ $('#tabs').addEventListener('click', e => {
   const b = e.target.closest('[data-tab]');
   if (b) { tab = b.dataset.tab; render(); }
 });
-$('#turnoSel').addEventListener('change', e => { turnoAtual = e.target.value; render(); });
+$('#turnoSel').addEventListener('change', e => { turnoAtual = e.target.value; pedirReps(); render(); });
 $('#btnNovoTurno').onclick = () => { if (!sessao) modalLogin(); else modalNovoTurno(); };
 $('#btnLogin').onclick = () => {
   if (sessao) { sessao = null; tab = 'treino'; render(); toast('Sessão encerrada'); }
