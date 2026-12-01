@@ -84,6 +84,15 @@ const USUARIOS_ADM = {
   thfirmino:    {papel: 'ADM T1',    turnos: ['t1']}
 };
 const TURNO_PADRAO = {id: 't1', nome: 'T1', versao: '1.0'};
+// Senha padrão dos ADMs (guardada só como hash SHA-256 com sal 'icqa|adm|')
+const SENHA_ADM_HASH = '261914cdfa1b5469f5fd65437e646dc1028a29273a20b7c6fcbb1c1023360fa1';
+async function sha256Hex(texto){
+  const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(texto));
+  return [...new Uint8Array(buf)].map(b => b.toString(16).padStart(2, '0')).join('');
+}
+async function verificarSenhaAdm(senha){
+  return (await sha256Hex('icqa|adm|' + senha)) === SENHA_ADM_HASH;
+}
 
 const TABS = [
   {id: 'treino',  label: 'Treinamentos'},
@@ -129,9 +138,9 @@ function toast(msg){
 }
 
 // Registro de quem fez o quê (retorna o objeto para ser somado ao gravar)
-function logAcao(acao, detalhe){
+function logAcao(acao, detalhe, turnoId = turnoAtual){
   const d = new Date();
-  return {['log:' + d.getTime() + '_' + uid()]: {tipo: 'acao', turnoId: turnoAtual, acao, detalhe: detalhe || '',
+  return {['log:' + d.getTime() + '_' + uid()]: {tipo: 'acao', turnoId, acao, detalhe: detalhe || '',
     pessoa: sessao.usuario, papel: sessao.papel, data: fmtData(d), hora: fmtHora(d), ts: d.getTime()}};
 }
 const agoraInfo = () => { const d = new Date(); return {data: fmtData(d), hora: fmtHora(d), ts: d.getTime()}; };
@@ -409,20 +418,27 @@ function abrirModal(html, ok){
 }
 function fecharModal(){ $('#modal').classList.remove('open'); }
 
+async function entrar(usuario, senha = ''){
+  const u = normUser(usuario);
+  if (!u) throw new Error('Informe o usuário.');
+  const a = admDe(u);
+  if (a && !(await verificarSenhaAdm(senha))) throw new Error('Senha de ADM incorreta.');
+  sessao = {usuario: u, papel: a ? a.papel : 'Usuário'};
+  if (a && !cache['turno:' + TURNO_PADRAO.id]) {
+    await gravar({['turno:' + TURNO_PADRAO.id]: {nome: TURNO_PADRAO.nome, versao: TURNO_PADRAO.versao, criadoPor: 'sistema', ts: Date.now()}});
+  }
+  if (!turnoObj()) turnoAtual = turnos()[0]?.id ?? null;
+  render();
+  return sessao;
+}
+
 function modalLogin(){
   abrirModal(`<h3>Entrar</h3>
-    <div class="muted">Informe seu usuário. Suas ações ficam registradas com esse nome.</div>
-    <input id="mUsuario" placeholder="Usuário (ex.: mrfigueiredo)">`, async () => {
-      const u = normUser(val('#mUsuario'));
-      if (!u) throw new Error('Informe o usuário.');
-      const a = admDe(u);
-      sessao = {usuario: u, papel: a ? a.papel : 'Usuário'};
-      if (a && !cache['turno:' + TURNO_PADRAO.id]) {
-        await gravar({['turno:' + TURNO_PADRAO.id]: {nome: TURNO_PADRAO.nome, versao: TURNO_PADRAO.versao, criadoPor: 'sistema', ts: Date.now()}});
-      }
-      if (!turnoObj()) turnoAtual = turnos()[0]?.id ?? null;
-      render();
-      toast('Logado como ' + u + ' (' + sessao.papel + ')');
+    <div class="muted">Informe seu usuário. Suas ações ficam registradas com esse nome. ADMs também informam a senha.</div>
+    <input id="mUsuario" placeholder="Usuário (ex.: mrfigueiredo)">
+    <input id="mSenha" type="password" placeholder="Senha de ADM (só para ADMs)">`, async () => {
+      const s = await entrar(val('#mUsuario'), val('#mSenha'));
+      toast('Logado como ' + s.usuario + ' (' + s.papel + ')');
   });
 }
 
@@ -467,6 +483,145 @@ $('#main').addEventListener('click', async e => {
   try { await ACOES[b.dataset.act](b.dataset.id); }
   catch (err) { toast(msgErro(err)); b.disabled = false; }
 });
+
+
+/* ---------- Console (ICQA) ----------
+   Abra o console do navegador (F12 > Console) com o painel aberto e digite ICQA.ajuda().
+   Mesmas regras da tela: é preciso login e, para ADMs, a senha. */
+const ICQA = {
+  ajuda(){
+    console.log(`ICQA — comandos do console
+  ICQA.login("usuario", "senha")            entra (senha só para ADMs)
+  ICQA.logout()                             sai
+  ICQA.turnos()                             lista turnos
+  ICQA.turno("T2", "1.0")                   cria turno (só ADM Geral)
+  ICQA.versao("2.0", "t1")                  muda a versão do turno (2º argumento = id; opcional)
+  ICQA.treinamento("Título", "Descrição", "t1")
+  ICQA.ponto("Título", "Descrição", "t1")
+  ICQA.rep("usuario.rep", "t1")             adiciona rep
+  ICQA.removerRep("usuario.rep", "t1")
+  ICQA.editar("treinamento", ID, {titulo:"novo"}, "t1")   tipos: treinamento | ponto | alerta
+  ICQA.remover("treinamento", ID, "t1")
+  ICQA.subir([ {tipo:"treinamento", titulo:"...", descricao:"..."}, {tipo:"rep", usuario:"..."}, {tipo:"ponto", titulo:"..."} ], "t1")
+  ICQA.exportar("t1")                       devolve o JSON do turno (backup)
+  ICQA.estado()                             estado bruto compartilhado`);
+    return 'Comandos listados acima.';
+  },
+  async login(usuario, senha = ''){ const s = await entrar(usuario, senha); return {usuario: s.usuario, papel: s.papel}; },
+  logout(){ sessao = null; render(); return 'Sessão encerrada.'; },
+  turnos(){ return turnos().map(t => ({id: t.id, nome: t.nome, versao: t.versao})); },
+  estado(){ return cache; },
+  async turno(nome, versao){
+    if (!sessao) throw new Error('Faça login primeiro: ICQA.login("usuario", "senha")');
+    const a = admDe(sessao.usuario);
+    if (!a || a.turnos !== '*') throw new Error('Apenas ADM Geral cadastra turnos.');
+    const id = norm(nome);
+    if (!id || !versao) throw new Error('Informe nome e versão.');
+    if (cache['turno:' + id]) throw new Error('Já existe o turno ' + id + '.');
+    await gravar({['turno:' + id]: {nome, versao: String(versao), criadoPor: sessao.usuario, ts: Date.now()},
+      ...logAcao('Cadastrou turno (console)', nome + ' v' + versao, id)});
+    turnoAtual = id; render();
+    return id;
+  },
+  async versao(versao, turnoId){
+    const alvo = checar(turnoId);
+    await gravar({['turno:' + alvo]: {...cache['turno:' + alvo], versao: String(versao)},
+      ...logAcao('Atualizou versão (console)', 'v' + versao, alvo)});
+    return 'Versão de ' + alvo + ' = ' + versao;
+  },
+  async treinamento(titulo, descricao = '', turnoId){
+    return (await criarItem('trein', 'Criou treinamento (console)', {titulo, descricao}, turnoId, titulo)).id;
+  },
+  async ponto(titulo, descricao = '', turnoId){
+    return (await criarItem('ponto', 'Criou ponto de atenção (console)', {titulo, descricao}, turnoId, titulo)).id;
+  },
+  async rep(usuario, turnoId){
+    const alvo = checar(turnoId), u = normUser(usuario);
+    if (!u) throw new Error('Informe o usuário.');
+    const chave = 'rep:' + alvo + ':' + u;
+    if (cache[chave]) throw new Error(u + ' já é rep de ' + alvo + '.');
+    await gravar({[chave]: {turnoId: alvo, usuario: u, adicionadoPor: sessao.usuario, ...agoraInfo()},
+      ...logAcao('Adicionou rep (console)', u, alvo)});
+    return 'Rep ' + u + ' adicionado a ' + alvo;
+  },
+  async removerRep(usuario, turnoId){
+    const alvo = checar(turnoId), u = normUser(usuario);
+    await gravar({['rep:' + alvo + ':' + u]: null, ...logAcao('Removeu rep (console)', u, alvo)});
+    return 'Rep ' + u + ' removido de ' + alvo;
+  },
+  async editar(tipo, id, campos, turnoId){
+    const alvo = checar(turnoId), prefixo = PREFIXO[tipo];
+    if (!prefixo) throw new Error('Tipo inválido. Use: treinamento, ponto ou alerta.');
+    const chave = prefixo + id, atual = cache[chave];
+    if (!atual || atual.turnoId !== alvo) throw new Error('Registro ' + id + ' não encontrado em ' + alvo + '.');
+    const novo = {...atual, ...campos, id, turnoId: alvo};
+    await gravar({[chave]: novo, ...logAcao('Editou ' + tipo + ' (console)', id, alvo)});
+    return 'Editado ' + tipo + ' ' + id;
+  },
+  async remover(tipo, id, turnoId){
+    const alvo = checar(turnoId), prefixo = PREFIXO[tipo];
+    if (!prefixo) throw new Error('Tipo inválido. Use: treinamento, ponto ou alerta.');
+    const atual = cache[prefixo + id];
+    if (!atual || atual.turnoId !== alvo) throw new Error('Registro ' + id + ' não encontrado em ' + alvo + '.');
+    await gravar({[prefixo + id]: null, ...logAcao('Removeu ' + tipo + ' (console)', atual.titulo || id, alvo)});
+    return 'Removido ' + tipo + ' ' + id;
+  },
+  async subir(itens, turnoId){
+    const alvo = checar(turnoId);
+    if (!Array.isArray(itens) || !itens.length) throw new Error('Envie uma lista de itens.');
+    if (itens.length > 200) throw new Error('Máximo de 200 itens por envio.');
+    const obj = {}; let n = 0;
+    for (const it of itens) {
+      const tipo = String(it.tipo || '').toLowerCase();
+      const info = agoraInfo();
+      if (tipo === 'treinamento' || tipo === 'ponto') {
+        if (!it.titulo) throw new Error('Item sem título: ' + JSON.stringify(it));
+        const id = uid(), pref = tipo === 'treinamento' ? 'trein:' : 'ponto:';
+        obj[pref + id] = {id, turnoId: alvo, titulo: it.titulo, descricao: it.descricao || '', criadoPor: sessao.usuario, ...info};
+      } else if (tipo === 'alerta') {
+        if (!it.titulo) throw new Error('Alerta sem título.');
+        const id = uid();
+        obj['alerta:' + id] = {id, turnoId: alvo, titulo: it.titulo, descricao: it.descricao || '', severidade: it.severidade || 'Baixa',
+          status: 'aberto', registradoPor: sessao.usuario, ...info};
+      } else if (tipo === 'rep') {
+        const u = normUser(it.usuario || '');
+        if (!u) throw new Error('Rep sem usuário.');
+        obj['rep:' + alvo + ':' + u] = {turnoId: alvo, usuario: u, adicionadoPor: sessao.usuario, ...info};
+      } else throw new Error('Tipo inválido no item: ' + tipo);
+      n++;
+    }
+    await gravar({...obj, ...logAcao('Importou ' + n + ' itens (console)', '', alvo)});
+    return n + ' itens enviados para ' + alvo;
+  },
+  exportar(turnoId){
+    const alvo = checar(turnoId, false);
+    const pega = pref => Object.keys(cache).filter(k => k.startsWith(pref) && cache[k].turnoId === alvo).map(k => cache[k]);
+    const dados = {turno: {id: alvo, ...cache['turno:' + alvo]},
+      treinamentos: pega('trein:'), pontos: pega('ponto:'), alertas: pega('alerta:'), reps: pega('rep:'),
+      conclusoes: Object.keys(cache).filter(k => k.startsWith('conc:') && cache[k].turnoId === alvo).map(k => cache[k])};
+    console.log(JSON.stringify(dados, null, 2));
+    return dados;
+  }
+};
+const PREFIXO = {treinamento: 'trein:', ponto: 'ponto:', alerta: 'alerta:'};
+// Valida login e permissão para o turno alvo (padrão: turno em exibição)
+function checar(turnoId, exigeEdicao = true){
+  const alvo = turnoId || turnoAtual;
+  if (!cache['turno:' + alvo]) throw new Error('Turno ' + alvo + ' não existe.');
+  if (exigeEdicao) {
+    if (!sessao) throw new Error('Faça login primeiro: ICQA.login("usuario", "senha")');
+    if (!podeEditar(alvo)) throw new Error('Sem permissão para editar o turno ' + alvo + '.');
+  }
+  return alvo;
+}
+async function criarItem(pref, acao, campos, turnoId, titulo){
+  const alvo = checar(turnoId);
+  if (!campos.titulo) throw new Error('Informe o título.');
+  const id = uid();
+  await gravar({[pref + ':' + id]: {id, turnoId: alvo, ...campos, criadoPor: sessao.usuario, ts: Date.now()}, ...logAcao(acao, titulo, alvo)});
+  return {id};
+}
+window.ICQA = ICQA;
 
 /* ---------- Início ---------- */
 if (window.GRID && window.GRID.state) {
