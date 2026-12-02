@@ -14,7 +14,7 @@
     "contagem":"inventario"
   };
   var TIMES = [
-    {key:"vinicius", nome:"Time Vinicius", areaFixa:ICQA_AREA_FIXA, views:["equipe","pontos","lost"]},
+    {key:"vinicius", nome:"Time Vinicius", areaFixa:ICQA_AREA_FIXA, views:["equipe"]},
     {key:"harley", nome:"Time Harley", areaFixa:{}, views:["equipe"],
      seedTasks:["Contagem","Stock Audit","Lost","RR/ER","Hunter"]}
   ];
