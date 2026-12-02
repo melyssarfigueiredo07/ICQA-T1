@@ -79,7 +79,8 @@
   function equipesDoTurno(id){
     var t = turnosCadastro()[id];
     var base = id === TURNO_BASE ? TIMES_BASE.slice() : [];
-    var extras = t ? t.equipes.map(function(e){ return {key: e.key, nome: e.nome, areaFixa: {}}; }) : [];
+    // Times dos turnos: sem Dimensionamento, Pontos alinhados e Controle de Lost (o Calendário unificado fica com o turno).
+    var extras = t ? t.equipes.map(function(e){ return {key: e.key, nome: e.nome, areaFixa: {}, views: ["equipe","calendario","aniversarios"]}; }) : [];
     return base.concat(extras);
   }
   // O que a pessoa vê: administrador, todos os turnos; TL ou PS, o turno inteiro em que está cadastrada.
