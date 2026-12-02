@@ -39,6 +39,18 @@ body.sem-admin .forms-importa{display:none !important;}
 .login-aviso{margin:8px 0 0; font-size:11px; color:#8A91A0;}
 body.login-aberto .load-bar{display:none !important;}
 
+/* ---------- pessoas por turno (TL e PS) ---------- */
+.turno-sem{color:var(--amber) !important;}
+.turno-chip small{font-weight:600; color:var(--text-dim);}
+.turno-pessoas{margin-top:10px; display:flex; flex-direction:column; gap:6px;}
+.turno-pessoa{display:flex; align-items:center; gap:8px; flex-wrap:wrap; padding:6px 10px; border:1px solid var(--line); border-radius:8px;}
+.turno-add{margin-top:12px; padding-top:10px; border-top:1px dashed var(--line);}
+.turno-add-linha{display:flex; gap:12px; flex-wrap:wrap; align-items:flex-end;}
+.turno-checks{margin-top:10px;}
+.turno-checks > div{display:flex; gap:14px; flex-wrap:wrap; margin-top:6px;}
+.turno-check{display:inline-flex; align-items:center; gap:6px; font-size:13px; font-weight:600;}
+.turno-inicial{display:flex; gap:10px; align-items:center; flex-wrap:wrap; margin-top:8px; padding:8px 10px; background:var(--panel-2); border-radius:8px;}
+
 /* ---------- quem está logado (barra superior) ---------- */
 .quem-logado{font-size:12px; font-weight:700; color:var(--text-dim); margin-right:8px; max-width:160px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;}
 .btn-sair{font:inherit; font-size:12px; font-weight:700; color:var(--text); background:rgba(20,20,20,0.08); border:none; border-radius:8px; padding:6px 10px; cursor:pointer; margin-right:6px;}

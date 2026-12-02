@@ -26,12 +26,13 @@
   var root = { times:{} };
   function timeDef(key){ var k = key||timeAtual; return TIMES.filter(function(t){ return t.key===k; })[0] || TIMES_BASE.filter(function(t){ return t.key===k; })[0] || TIMES[0]; }
 
-  // ---------- turnos: cada pessoa vê só o turno em que é TL ou PS ----------
-  // O T1 são os times atuais (TIMES_BASE). Os demais turnos e seus responsáveis ficam em root.turnos, no mesmo
-  // documento do Grid. A separação é só na tela: quem consegue abrir o documento lê o estado inteiro.
-  // Quem entra digita o LDAP (tela de entrada); a entrada fica salva neste navegador por 1 hora. O LDAP não comprova
-  // identidade, e a própria tela avisa isso. Administradores (turnos-config.js, também em LDAP) veem todos os turnos
-  // e cadastram TL, PS e equipes. TIMES passa a ser só o turno ativo: o resto do painel já trabalha em cima dele.
+  // ---------- turnos: cada pessoa vê só o turno em que está cadastrada ----------
+  // O T1 são os times atuais (TIMES_BASE). Os demais turnos e suas pessoas ficam em root.turnos, no mesmo documento
+  // do Grid. A separação é só na tela: quem consegue abrir o documento lê o estado inteiro.
+  // Cada pessoa do turno tem um papel (TL ou PS) e, se for TL, as equipes que responde. TL e PS veem o turno inteiro.
+  // Entrada pelo LDAP (tela de entrada), salva neste navegador por 1 hora. O LDAP não comprova identidade, e a tela avisa.
+  // Administradores (turnos-config.js, também em LDAP) veem todos os turnos e cadastram as pessoas.
+  // TIMES passa a ser só o turno ativo: o resto do painel já trabalha em cima dele.
   var TIMES_BASE = TIMES.slice();
   var TURNO_BASE = "T1", turnoAtivo = TURNO_BASE, turnoAplicado = false, TURNO_CHAVE = "painel-reps-turno";
   var LOGIN_CHAVE = "painel-reps-login", LOGIN_MS = 60 * 60 * 1000, LDAP_RE = /^[a-z0-9][a-z0-9._-]{1,39}$/;
@@ -42,17 +43,19 @@
   function ehAdmin(){ return !!(pessoa && pessoa.admin); }
   function ldapNorm(s){ return String(s == null ? "" : s).trim().toLowerCase(); }
   function ldapValido(s){ return LDAP_RE.test(ldapNorm(s)); }
-  // LDAPs digitados (separados por vírgula, espaço ou ponto e vírgula), sem repetição.
-  // "invalidos" são os que não têm cara de LDAP (ex.: e-mail com @). Com algum inválido, nada é gravado.
-  function listaLdaps(texto){
-    var vistos = {}, ok = [], invalidos = [];
-    String(texto || "").split(/[\s,;]+/).forEach(function(s){
-      var v = ldapNorm(s);
-      if(!v) return;
-      if(!LDAP_RE.test(v)){ invalidos.push(s); return; }
-      if(!vistos[v]){ vistos[v] = true; ok.push(v); }
-    });
-    return {ok: ok, invalidos: invalidos};
+  // Pessoas de um turno no formato do cadastro: {ldap, papel: "TL" ou "PS", equipes: [chaves]}.
+  // Cadastro antigo (listas "tl" e "ps", só LDAP) vira pessoas sem equipe. E-mail não entra.
+  function pessoasDoRegistro(t){
+    t = t || {};
+    if(Array.isArray(t.pessoas)){
+      return t.pessoas.filter(function(p){ return p && ldapValido(p.ldap); }).map(function(p){
+        return {ldap: ldapNorm(p.ldap), papel: p.papel === "PS" ? "PS" : "TL", equipes: Array.isArray(p.equipes) ? p.equipes.slice() : []};
+      });
+    }
+    var antigas = [];
+    (Array.isArray(t.tl) ? t.tl : []).forEach(function(l){ antigas.push({ldap: l, papel: "TL"}); });
+    (Array.isArray(t.ps) ? t.ps : []).forEach(function(l){ antigas.push({ldap: l, papel: "PS"}); });
+    return antigas.filter(function(p){ return ldapValido(p.ldap); }).map(function(p){ return {ldap: ldapNorm(p.ldap), papel: p.papel, equipes: []}; });
   }
   // Cadastro dos turnos para leitura (não grava nada). O T1 existe sempre e vem primeiro.
   function turnosCadastro(){
@@ -60,7 +63,15 @@
     var ids = [TURNO_BASE].concat(Object.keys(bruto).filter(function(id){ return id !== TURNO_BASE; }));
     ids.forEach(function(id){
       var t = bruto[id] || {};
-      out[id] = {nome: t.nome || id, tl: Array.isArray(t.tl) ? t.tl : [], ps: Array.isArray(t.ps) ? t.ps : [], equipes: Array.isArray(t.equipes) ? t.equipes : []};
+      var antigo = !Array.isArray(t.pessoas);
+      var emails = antigo ? (Array.isArray(t.tl) ? t.tl : []).concat(Array.isArray(t.ps) ? t.ps : []).filter(function(x){ return String(x).indexOf("@") > -1; }) : [];
+      out[id] = {
+        nome: t.nome || id,
+        equipes: Array.isArray(t.equipes) ? t.equipes.filter(function(e){ return e && e.key && e.nome; }) : [],
+        pessoas: pessoasDoRegistro(t),
+        antigo: antigo,
+        emailAntigo: emails.length
+      };
     });
     return out;
   }
@@ -68,10 +79,10 @@
   function equipesDoTurno(id){
     var t = turnosCadastro()[id];
     var base = id === TURNO_BASE ? TIMES_BASE.slice() : [];
-    var extras = t ? t.equipes.filter(function(e){ return e && e.key && e.nome; }).map(function(e){ return {key: e.key, nome: e.nome, areaFixa: {}}; }) : [];
+    var extras = t ? t.equipes.map(function(e){ return {key: e.key, nome: e.nome, areaFixa: {}}; }) : [];
     return base.concat(extras);
   }
-  // O que a pessoa vê: administrador, todos os turnos; TL ou PS, todos os times do turno em que está cadastrada.
+  // O que a pessoa vê: administrador, todos os turnos; TL ou PS, o turno inteiro em que está cadastrada.
   function acessoDe(ldap){
     var l = ldapNorm(ldap);
     if(!ldapValido(l)) return {ldap: "", admin: false, turnos: []};
@@ -79,7 +90,7 @@
     var cad = turnosCadastro();
     var turnos = Object.keys(cad).filter(function(id){
       if(!equipesDoTurno(id).length) return false;
-      return admin || cad[id].tl.concat(cad[id].ps).map(ldapNorm).indexOf(l) > -1;
+      return admin || cad[id].pessoas.some(function(p){ return p.ldap === l; });
     });
     turnos.sort(function(a, b){ return (a === TURNO_BASE ? 0 : 1) - (b === TURNO_BASE ? 0 : 1); });
     return {ldap: l, admin: admin, turnos: turnos};
@@ -184,7 +195,7 @@
     if(!sessao){ mostrarLogin(""); return; }
     bloquearPainel("Carregando o painel…");
   }
-  // Decide o que esta pessoa vê. Roda depois de cada leitura do Grid, porque cadastro, TL/PS e equipes podem ter mudado.
+  // Decide o que esta pessoa vê. Roda depois de cada leitura do Grid, porque cadastro, pessoas e equipes podem ter mudado.
   // Antes da primeira leitura não decide nada: sem o cadastro, quem não é admin pareceria "sem turno".
   function reavaliarAcesso(){
     if(!separacaoLigada()){ document.body.classList.remove("sem-admin"); esconderLogin(); return; }
@@ -213,31 +224,82 @@
     renderTurnosAdmin(false);
   }
 
-  // ----- painel do administrador: responsáveis (TL e PS, em LDAP), equipes e criação de turno -----
+  // ----- painel do administrador: pessoas (TL ou PS) de cada turno, equipes e criação de turno -----
   function registroTurno(id){
     if(!root.turnos || typeof root.turnos !== "object") root.turnos = {};
-    if(!root.turnos[id]) root.turnos[id] = {nome: id, tl: [], ps: [], equipes: []};
+    if(!root.turnos[id]) root.turnos[id] = {nome: id, pessoas: [], equipes: []};
     return root.turnos[id];
   }
   function turnosMsg(texto){ var el = document.getElementById("turnosAdminMsg"); if(el) el.textContent = texto || ""; }
+  // O cadastro inteiro, já no formato novo, pronto para gravar.
+  function turnosParaGravar(){
+    var cad = turnosCadastro(), out = {};
+    Object.keys(cad).forEach(function(id){
+      out[id] = {nome: cad[id].nome, equipes: cad[id].equipes, pessoas: cad[id].pessoas};
+    });
+    return out;
+  }
+  // Grava o cadastro com "patch" (só a chave "turnos", sem número de versão). Assim o Grid não recusa a gravação
+  // por causa de outra alteração feita ao mesmo tempo, e as equipes não são mexidas. Ao confirmar, a tela adota
+  // o estado que o Grid devolveu.
+  function gravarTurnos(msg){
+    if(!ehAdmin()) return;
+    if(!lido){ turnosMsg("Ainda lendo o Grid. Tente de novo em alguns segundos."); return; }
+    var enviado = turnosParaGravar();
+    turnosMsg("Salvando no Grid…");
+    window.GRID.state.patch({turnos: enviado}).then(function(res){
+      return (res && res.state && res.state.times) ? res : window.GRID.state.get();
+    }).then(function(res){
+      aplicarLeitura(res);
+      var gravado = JSON.stringify((res.state && res.state.turnos) || null) === JSON.stringify(enviado);
+      turnosMsg(gravado ? msg : "Salvo, mas o Grid mostra outra versão do cadastro. Confira a lista.");
+      renderTurnosAdmin(true);
+    }).catch(function(err){
+      console.error("Cadastro de turnos não gravado:", err);
+      turnosMsg("Não salvou no Grid (" + erroGrid(err) + "). Tente de novo.");
+    });
+  }
   function turnoCardHTML(id, t){
-    var eq = equipesDoTurno(id);
-    var chips = eq.map(function(e){
+    var eq = equipesDoTurno(id), nomeDe = {};
+    eq.forEach(function(e){ nomeDe[e.key] = e.nome; });
+    var tlDe = function(chave){
+      return t.pessoas.filter(function(p){ return p.papel === "TL" && p.equipes.indexOf(chave) > -1; }).map(function(p){ return p.ldap; });
+    };
+    var equipesHTML = eq.map(function(e){
       var fixa = TIMES_BASE.some(function(b){ return b.key === e.key; });
-      return '<span class="turno-chip">' + esc(e.nome) +
+      var tls = tlDe(e.key);
+      return '<span class="turno-chip">' + esc(e.nome) + ' <small' + (tls.length ? '' : ' class="turno-sem"') + '>' +
+        (tls.length ? 'TL: ' + esc(tls.join(", ")) : 'sem TL') + '</small>' +
         (fixa ? '' : ' <button type="button" class="turno-x" data-act="turno-equipe-remover" data-turno="' + esc(id) + '" data-key="' + esc(e.key) + '" title="Remover equipe" aria-label="Remover ' + esc(e.nome) + '">×</button>') +
       '</span>';
     }).join("");
-    var comEmail = t.tl.concat(t.ps).filter(function(x){ return String(x).indexOf("@") > -1; }).length;
+    var pessoasHTML = t.pessoas.map(function(p){
+      var onde = p.equipes.length ? p.equipes.map(function(k){ return nomeDe[k] || k; }).join(", ") : "turno inteiro";
+      return '<div class="turno-pessoa"><b>' + esc(p.ldap) + '</b><span class="tag ' + (p.papel === "TL" ? "tag-teal" : "tag-amber") + '">' + p.papel + '</span>' +
+        '<span class="hint">' + esc(onde) + '</span>' +
+        '<button type="button" class="turno-x" data-act="turno-pessoa-remover" data-turno="' + esc(id) + '" data-ldap="' + esc(p.ldap) + '" title="Remover" aria-label="Remover ' + esc(p.ldap) + '">×</button></div>';
+    }).join("") || '<div class="hint">Ninguém cadastrado neste turno ainda.</div>';
+    var checks = eq.map(function(e){
+      return '<label class="turno-check"><input type="checkbox" data-pessoa-equipe value="' + esc(e.key) + '"> ' + esc(e.nome) + '</label>';
+    }).join("");
+    var nTL = t.pessoas.filter(function(p){ return p.papel === "TL"; }).length, nPS = t.pessoas.length - nTL;
+    var inicial = id === TURNO_BASE && (window.PAINEL_LISTA_INICIAL_T1 || []).length;
+    var alerta = t.emailAntigo ? '<div class="turno-alerta">' + t.emailAntigo + ' cadastro(s) com e-mail foram descartados: cadastre de novo com o LDAP.</div>' : '';
     return '<div class="turno-card" data-turno="' + esc(id) + '">' +
-      '<div class="turno-card-head"><b>' + esc(t.nome) + '</b><span class="hint">' + eq.length + ' equipe(s) · ' + t.tl.length + ' TL · ' + t.ps.length + ' PS</span>' +
-        (comEmail ? ' <span class="turno-alerta">' + comEmail + ' cadastro(s) com e-mail: troque pelo LDAP</span>' : '') + '</div>' +
-      '<div class="turno-campos">' +
-        '<div class="field grow2"><label>TL (LDAP, separados por vírgula)</label><input type="text" data-turno-tl value="' + esc(t.tl.join(", ")) + '" placeholder="ldap.tl"></div>' +
-        '<div class="field grow2"><label>PS (LDAP, separados por vírgula)</label><input type="text" data-turno-ps value="' + esc(t.ps.join(", ")) + '" placeholder="ldap.ps"></div>' +
-        '<div class="field" style="flex:0;"><label>&nbsp;</label><button type="button" class="btn" data-act="turno-salvar" data-turno="' + esc(id) + '">Salvar responsáveis</button></div>' +
+      '<div class="turno-card-head"><b>' + esc(t.nome) + '</b><span class="hint">' + eq.length + ' equipe(s) · ' + nTL + ' TL · ' + nPS + ' PS</span></div>' +
+      alerta +
+      (inicial ? '<div class="turno-inicial"><span class="hint">Lista inicial do T1 pronta (' + window.PAINEL_LISTA_INICIAL_T1.length + ' pessoas).</span>' +
+        ' <button type="button" class="btn btn-primary" data-act="turno-lista-inicial" data-turno="' + esc(id) + '">Aplicar lista inicial do T1</button></div>' : '') +
+      '<div class="turno-chips">' + equipesHTML + '</div>' +
+      '<div class="turno-pessoas">' + pessoasHTML + '</div>' +
+      '<div class="turno-add">' +
+        '<div class="turno-add-linha">' +
+          '<div class="field"><label>LDAP</label><input type="text" data-pessoa-ldap placeholder="ldap"></div>' +
+          '<div class="field"><label>Papel</label><select data-pessoa-papel><option value="TL">TL</option><option value="PS">PS</option></select></div>' +
+          '<div class="field" style="flex:0;"><label>&nbsp;</label><button type="button" class="btn btn-primary" data-act="turno-pessoa-add" data-turno="' + esc(id) + '">Adicionar pessoa</button></div>' +
+        '</div>' +
+        '<div class="turno-checks"><span class="hint">Equipes: o TL marca a equipe que responde. O PS deixa vazio para ver o turno inteiro.</span><div>' + checks + '</div></div>' +
       '</div>' +
-      '<div class="turno-chips">' + chips + '</div>' +
       '<div class="turno-novo-equipe"><div class="field grow2"><label>Nova equipe</label><input type="text" data-turno-equipe placeholder="Nome da equipe"></div>' +
         '<div class="field" style="flex:0;"><label>&nbsp;</label><button type="button" class="btn" data-act="turno-equipe-add" data-turno="' + esc(id) + '">Adicionar equipe</button></div></div>' +
     '</div>';
@@ -251,21 +313,37 @@
     assinaturaAdmin = assinatura;
     lista.innerHTML = Object.keys(cad).map(function(id){ return turnoCardHTML(id, cad[id]); }).join("");
   }
-  // Grava o cadastro e atualiza o que depende dele (seletor de turno, times e painel do administrador).
-  function gravarCadastro(msg){
-    scheduleSave();
-    reavaliarAcesso();
-    renderTurnosAdmin(true);
-    turnosMsg(msg);
-  }
-  function turnoSalvarResponsaveis(id, card){
+  function turnoPessoaAdicionar(id, card){
     if(!ehAdmin() || !card) return;
-    var tl = listaLdaps(card.querySelector("[data-turno-tl]").value), ps = listaLdaps(card.querySelector("[data-turno-ps]").value);
-    var invalidos = tl.invalidos.concat(ps.invalidos);
-    if(invalidos.length){ turnosMsg("Não salvei: use o LDAP de cada pessoa, sem @ (confira: " + invalidos.join(", ") + ")."); return; }
+    var ldap = ldapNorm(card.querySelector("[data-pessoa-ldap]").value);
+    var papel = card.querySelector("[data-pessoa-papel]").value === "PS" ? "PS" : "TL";
+    var equipes = Array.prototype.map.call(card.querySelectorAll("[data-pessoa-equipe]:checked"), function(c){ return c.value; });
+    if(!ldapValido(ldap)){ turnosMsg("Digite o LDAP: só o login, sem @ nem espaços."); return; }
+    if(papel === "TL" && !equipes.length){ turnosMsg("Um TL responde por equipe: marque ao menos uma equipe para ele."); return; }
     var reg = registroTurno(id);
-    reg.tl = tl.ok; reg.ps = ps.ok;
-    gravarCadastro("Responsáveis do " + reg.nome + " salvos: " + reg.tl.length + " TL e " + reg.ps.length + " PS.");
+    var lista = pessoasDoRegistro(reg).filter(function(p){ return p.ldap !== ldap; });
+    lista.push({ldap: ldap, papel: papel, equipes: papel === "TL" ? equipes : []});
+    reg.pessoas = lista;
+    gravarTurnos(ldap + " cadastrado como " + papel + " no " + reg.nome + ".");
+  }
+  function turnoPessoaRemover(id, ldap){
+    if(!ehAdmin()) return;
+    var reg = registroTurno(id);
+    reg.pessoas = pessoasDoRegistro(reg).filter(function(p){ return p.ldap !== ldap; });
+    gravarTurnos(ldap + " removido do " + reg.nome + ".");
+  }
+  // Aplica a lista inicial do T1 (turnos-config.js): troca as pessoas do T1 pelas da lista.
+  function turnoListaInicial(id){
+    if(!ehAdmin() || id !== TURNO_BASE) return;
+    var lista = window.PAINEL_LISTA_INICIAL_T1 || [];
+    if(!lista.length){ turnosMsg("A lista inicial do T1 não está configurada."); return; }
+    var pessoas = lista.filter(function(p){ return p && ldapValido(p.ldap); }).map(function(p){
+      var eq = (Array.isArray(p.equipes) ? p.equipes : []).filter(function(k){ return TIMES_BASE.some(function(b){ return b.key === k; }); });
+      return {ldap: ldapNorm(p.ldap), papel: p.papel === "PS" ? "PS" : "TL", equipes: p.papel === "PS" ? [] : eq};
+    });
+    var reg = registroTurno(id);
+    reg.pessoas = pessoas;
+    gravarTurnos("Lista inicial do T1 aplicada: " + pessoas.length + " pessoas.");
   }
   function turnoAdicionarEquipe(id, card){
     if(!ehAdmin() || !card) return;
@@ -276,7 +354,7 @@
     if(equipesDoTurno(id).some(function(t){ return normNome(t.nome) === normNome(nome); })){ turnosMsg("Já existe a equipe \"" + nome + "\" no " + reg.nome + "."); return; }
     reg.equipes = (reg.equipes || []).concat([{key: "eq-" + uid(), nome: nome}]);
     campo.value = "";
-    gravarCadastro("Equipe \"" + nome + "\" adicionada ao " + reg.nome + ".");
+    gravarTurnos("Equipe \"" + nome + "\" adicionada ao " + reg.nome + ".");
   }
   function turnoRemoverEquipe(id, key){
     if(!ehAdmin()) return;
@@ -286,7 +364,10 @@
     if(eq.length < 2){ turnosMsg("O turno precisa ter pelo menos uma equipe."); return; }
     var reg = registroTurno(id);
     reg.equipes = (reg.equipes || []).filter(function(e){ return e.key !== key; });
-    gravarCadastro("Equipe \"" + alvo.nome + "\" removida do " + reg.nome + ". Os dados dela continuam no Grid, só deixam de aparecer.");
+    reg.pessoas = pessoasDoRegistro(reg).map(function(p){
+      return {ldap: p.ldap, papel: p.papel, equipes: p.equipes.filter(function(k){ return k !== key; })};
+    });
+    gravarTurnos("Equipe \"" + alvo.nome + "\" removida do " + reg.nome + ". Os dados dela continuam no Grid, só deixam de aparecer.");
   }
   function turnoCriar(){
     if(!ehAdmin()) return;
@@ -302,10 +383,10 @@
     });
     if(!nomes.length){ turnosMsg("Informe pelo menos uma equipe para o turno, separadas por vírgula."); return; }
     var reg = registroTurno(nome);
-    reg.nome = nome; reg.tl = []; reg.ps = [];
+    reg.nome = nome; reg.pessoas = [];
     reg.equipes = nomes.map(function(n){ return {key: "eq-" + uid(), nome: n}; });
     campoNome.value = ""; campoEq.value = "";
-    gravarCadastro(nome + " criado com " + nomes.length + " equipe(s). Agora cadastre o TL e o PS.");
+    gravarTurnos(nome + " criado com " + nomes.length + " equipe(s). Agora cadastre as pessoas (TL e PS).");
   }
   var state = novoEstado();
   var editing = { rep:null, ponto:null, lost:null, task:null, folga:null };
@@ -859,8 +940,13 @@
     if(raw.times && typeof raw.times==="object"){
       root = raw;
     }else{
+      // Estado sem "times": formato antigo, ou só o cadastro de turnos gravado antes de qualquer equipe.
+      // O cadastro não pode virar dado de equipe: fica na raiz, e o resto (formato antigo) vai para o T1.
+      var turnosCru = raw.turnos, resto = Object.assign({}, raw);
+      delete resto.turnos;
       root = { times:{} };
-      if(Object.keys(raw).length){ root.times[TIMES_BASE[0].key] = raw; }
+      if(turnosCru) root.turnos = turnosCru;
+      if(Object.keys(resto).length){ root.times[TIMES_BASE[0].key] = resto; }
     }
     state = root.times[timeAtual] = Object.assign(novoEstado(), root.times[timeAtual]||{});
     if(!Array.isArray(state.folgas)) state.folgas = [];
@@ -3463,7 +3549,9 @@
     else if(act==="folga-tipo"){ document.getElementById("folgaTipo").value = btn.dataset.v; folgaTocado = true; folgaFormMudou(); }
     else if(act==="folga-per"){ folgaFiltroPer = btn.dataset.v; renderFolgas(); }
     else if(act==="chat-salvar"){ chatConfigSalvar(); }
-    else if(act==="turno-salvar"){ turnoSalvarResponsaveis(btn.dataset.turno, btn.closest(".turno-card")); }
+    else if(act==="turno-pessoa-add"){ turnoPessoaAdicionar(btn.dataset.turno, btn.closest(".turno-card")); }
+    else if(act==="turno-pessoa-remover"){ turnoPessoaRemover(btn.dataset.turno, btn.dataset.ldap); }
+    else if(act==="turno-lista-inicial"){ pendingAction(btn, function(){ turnoListaInicial(btn.dataset.turno); }); } // dois cliques: substitui as pessoas do T1
     else if(act==="turno-equipe-add"){ turnoAdicionarEquipe(btn.dataset.turno, btn.closest(".turno-card")); }
     else if(act==="turno-equipe-remover"){ turnoRemoverEquipe(btn.dataset.turno, btn.dataset.key); }
     else if(act==="turno-criar"){ turnoCriar(); }
