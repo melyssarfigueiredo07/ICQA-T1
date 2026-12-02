@@ -21,7 +21,7 @@
   var timeAtual = TIMES[0].key;
   var UNIFICADO = "unificado", modoUnificado = false; // "Calendário unificado" no seletor de time (não é um time)
   // Guias do Calendário unificado, na ordem da barra, e o filtro de time de cada uma (todos os times ou um só).
-  var UNIFICADO_VIEWS = ["calendario","aniversarios","dimensionamento"];
+  var UNIFICADO_VIEWS = ["calendario","aniversarios"]; // Dimensionamento, Pontos alinhados e Controle de Lost não aparecem em turno nenhum
   var filtroTime = {calendario:"todos", aniversarios:"todos", dimensionamento:"todos"};
   var root = { times:{} };
   function timeDef(key){ var k = key||timeAtual; return TIMES.filter(function(t){ return t.key===k; })[0] || TIMES_BASE.filter(function(t){ return t.key===k; })[0] || TIMES[0]; }
