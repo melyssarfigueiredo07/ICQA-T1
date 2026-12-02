@@ -15,6 +15,22 @@
 <div class="load-bar" id="loadBar" aria-hidden="true"></div>
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
+<div class="login-overlay" id="loginOverlay" style="display:none;">
+  <form class="login-card" id="loginForm" autocomplete="off">
+    <div class="login-icone" aria-hidden="true"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="m9 12 2 2 4-4"/></svg></div>
+    <div class="login-kicker">ICQA · BRRJ02</div>
+    <h1 class="login-titulo">Acesse seu painel</h1>
+    <div class="login-campo">
+      <label class="login-label" for="loginLdap">LDAP</label>
+      <input class="login-input" id="loginLdap" type="text" placeholder="Seu LDAP" autocapitalize="off" autocorrect="off" spellcheck="false">
+      <div class="login-erro" id="loginErro" role="alert"></div>
+    </div>
+    <button class="login-botao" type="submit">Entrar <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4"/><path d="M10 17l5-5-5-5"/><path d="M15 12H3"/></svg></button>
+    <p class="login-nota">Seu acesso fica salvo por 1 hora.</p>
+    <p class="login-aviso">Uso restrito · LDAP não comprova identidade.</p>
+  </form>
+</div>
+
 <div class="app-shell">
   <div class="topbar">
     <div class="topbar-inner">
@@ -24,6 +40,8 @@
       </div>
       <div class="topbar-right-group">
         <span class="save-state" id="saveState" data-s="idle" title="Situação da gravação no Grid"><i class="ss-dot"></i><span class="ss-txt">Salvo</span></span>
+        <span class="quem-logado" id="quemLogado" style="display:none;"></span>
+        <button class="btn-sair" id="btnSair" data-act="sair" title="Sair deste painel" style="display:none;">Sair</button>
         <button class="btn-backup" data-act="backup-open" title="Backup e restauração dos dados">💾 Backup</button>
         <select class="time-sel" id="turnoSel" title="Turno" aria-label="Turno" style="display:none;"></select>
         <select class="time-sel" id="timeSel" title="Time" aria-label="Time"></select>
@@ -52,7 +70,7 @@
 
       <section class="panel turnos-admin" id="turnosAdmin" style="display:none;" aria-label="Turnos e responsáveis">
         <div class="panel-title">Turnos e responsáveis <small class="hint" style="font-weight:500;">só administradores</small></div>
-        <div class="hint">Cada TL ou PS vê somente o próprio turno, no mesmo link. O T1 são os times atuais. Use e-mails corporativos.</div>
+        <div class="hint">Cada TL ou PS vê o turno inteiro em que está cadastrado, no mesmo link. O T1 são os times atuais. Use o LDAP de cada pessoa (o mesmo login da tela de entrada).</div>
         <div id="turnosAdminLista"></div>
         <div class="turno-novo">
           <div class="field"><label>Novo turno</label><input type="text" id="turnoNovoNome" placeholder="Ex.: T2" maxlength="20"></div>

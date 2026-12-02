@@ -29,23 +29,30 @@
   // ---------- turnos: cada pessoa vê só o turno em que é TL ou PS ----------
   // O T1 são os times atuais (TIMES_BASE). Os demais turnos e seus responsáveis ficam em root.turnos, no mesmo
   // documento do Grid. A separação é só na tela: quem consegue abrir o documento lê o estado inteiro.
-  // Administradores (turnos-config.js, PAINEL_ADMINS) veem todos os turnos e cadastram TL, PS e equipes.
-  // TIMES passa a ser só o turno ativo: o resto do painel já trabalha em cima de TIMES.
+  // Quem entra digita o LDAP (tela de entrada); a entrada fica salva neste navegador por 1 hora. O LDAP não comprova
+  // identidade, e a própria tela avisa isso. Administradores (turnos-config.js, também em LDAP) veem todos os turnos
+  // e cadastram TL, PS e equipes. TIMES passa a ser só o turno ativo: o resto do painel já trabalha em cima dele.
   var TIMES_BASE = TIMES.slice();
   var TURNO_BASE = "T1", turnoAtivo = TURNO_BASE, turnoAplicado = false, TURNO_CHAVE = "painel-reps-turno";
-  var pessoa = null, pessoaEmail = "", pessoaErro = ""; // pessoa = {email, admin, turnos} depois de /api/v1/me
+  var LOGIN_CHAVE = "painel-reps-login", LOGIN_MS = 60 * 60 * 1000, LDAP_RE = /^[a-z0-9][a-z0-9._-]{1,39}$/;
+  var sessao = null;  // {ldap, ate}: quem usa o painel neste navegador; ate = hora em que a entrada vence
+  var pessoa = null;  // {ldap, admin, turnos}: o que essa pessoa vê
   var assinaturaEquipes = "", assinaturaAdmin = "";
   function separacaoLigada(){ return Array.isArray(window.PAINEL_ADMINS) && window.PAINEL_ADMINS.length > 0; }
   function ehAdmin(){ return !!(pessoa && pessoa.admin); }
-  function emailNorm(s){ return String(s == null ? "" : s).trim().toLowerCase(); }
-  // E-mails digitados (separados por vírgula, espaço ou ponto e vírgula): sem repetição e só os que têm "@".
-  function listaEmails(texto){
-    var vistos = {}, lista = [];
+  function ldapNorm(s){ return String(s == null ? "" : s).trim().toLowerCase(); }
+  function ldapValido(s){ return LDAP_RE.test(ldapNorm(s)); }
+  // LDAPs digitados (separados por vírgula, espaço ou ponto e vírgula), sem repetição.
+  // "invalidos" são os que não têm cara de LDAP (ex.: e-mail com @). Com algum inválido, nada é gravado.
+  function listaLdaps(texto){
+    var vistos = {}, ok = [], invalidos = [];
     String(texto || "").split(/[\s,;]+/).forEach(function(s){
-      var e = emailNorm(s);
-      if(e.indexOf("@") > 0 && !vistos[e]){ vistos[e] = true; lista.push(e); }
+      var v = ldapNorm(s);
+      if(!v) return;
+      if(!LDAP_RE.test(v)){ invalidos.push(s); return; }
+      if(!vistos[v]){ vistos[v] = true; ok.push(v); }
     });
-    return lista;
+    return {ok: ok, invalidos: invalidos};
   }
   // Cadastro dos turnos para leitura (não grava nada). O T1 existe sempre e vem primeiro.
   function turnosCadastro(){
@@ -64,20 +71,20 @@
     var extras = t ? t.equipes.filter(function(e){ return e && e.key && e.nome; }).map(function(e){ return {key: e.key, nome: e.nome, areaFixa: {}}; }) : [];
     return base.concat(extras);
   }
-  // O que a pessoa vê: administrador vê todos os turnos; TL ou PS, só os turnos em que está cadastrado.
-  function acessoDe(email){
-    var e = emailNorm(email);
-    if(!e) return {email: "", admin: false, turnos: []};
-    var admin = (window.PAINEL_ADMINS || []).map(emailNorm).indexOf(e) > -1;
+  // O que a pessoa vê: administrador, todos os turnos; TL ou PS, todos os times do turno em que está cadastrada.
+  function acessoDe(ldap){
+    var l = ldapNorm(ldap);
+    if(!ldapValido(l)) return {ldap: "", admin: false, turnos: []};
+    var admin = (window.PAINEL_ADMINS || []).map(ldapNorm).indexOf(l) > -1;
     var cad = turnosCadastro();
     var turnos = Object.keys(cad).filter(function(id){
       if(!equipesDoTurno(id).length) return false;
-      return admin || cad[id].tl.concat(cad[id].ps).map(emailNorm).indexOf(e) > -1;
+      return admin || cad[id].tl.concat(cad[id].ps).map(ldapNorm).indexOf(l) > -1;
     });
     turnos.sort(function(a, b){ return (a === TURNO_BASE ? 0 : 1) - (b === TURNO_BASE ? 0 : 1); });
-    return {email: e, admin: admin, turnos: turnos};
+    return {ldap: l, admin: admin, turnos: turnos};
   }
-  // Põe os times do turno no lugar dos times ativos. "trocouTurno" = o primeiro time do turno passa a ser o ativo.
+  // Põe os times do turno no lugar dos times ativos. "trocouTurno": o primeiro time do turno vira o ativo.
   function aplicarTurno(id, trocouTurno){
     turnoAtivo = id;
     var eq = equipesDoTurno(id);
@@ -96,7 +103,7 @@
   }
   function lerTurnoSalvo(){ try { return localStorage.getItem(TURNO_CHAVE) || ""; } catch(e){ return ""; } }
   function guardarTurnoSalvo(id){ try { localStorage.setItem(TURNO_CHAVE, id); } catch(e){} }
-  // Seletor de turno: aparece quando a separação está ligada. Com um turno só, fica desabilitado (mostra onde a pessoa está).
+  // Seletor de turno: aparece com a separação ligada. Com um turno só, fica desabilitado (mostra onde a pessoa está).
   function atualizarSeletorTurno(){
     var sel = document.getElementById("turnoSel");
     if(!sel) return;
@@ -125,14 +132,67 @@
     var el = document.getElementById("gateMsg");
     if(el){ el.textContent = ""; el.style.display = "none"; }
   }
+  // ----- entrada pelo LDAP (tela de entrada) -----
+  function lerSessao(){
+    var s = null;
+    try { s = JSON.parse(localStorage.getItem(LOGIN_CHAVE) || "null"); } catch(e){ s = null; }
+    if(!s || typeof s !== "object" || !ldapValido(s.ldap) || !(s.ate > Date.now())) return null;
+    return {ldap: ldapNorm(s.ldap), ate: s.ate};
+  }
+  function gravarSessao(){ try { localStorage.setItem(LOGIN_CHAVE, JSON.stringify(sessao)); } catch(e){} }
+  function apagarSessao(){ try { localStorage.removeItem(LOGIN_CHAVE); } catch(e){} }
+  // Tela de entrada: enquanto estiver aberta, nada do painel aparece.
+  function mostrarLogin(msg){
+    var ov = document.getElementById("loginOverlay"), campo = document.getElementById("loginLdap"), erro = document.getElementById("loginErro");
+    var jaAberta = !!ov && ov.style.display === "flex";
+    document.body.classList.add("login-aberto", "gate-bloqueado");
+    var gate = document.getElementById("gateMsg"); if(gate) gate.style.display = "none";
+    if(ov) ov.style.display = "flex";
+    if(erro && msg !== undefined) erro.textContent = msg;
+    if(campo && !jaAberta) setTimeout(function(){ campo.focus(); }, 30);
+  }
+  function esconderLogin(){
+    document.body.classList.remove("login-aberto");
+    var ov = document.getElementById("loginOverlay");
+    if(ov) ov.style.display = "none";
+  }
+  function entrarPainel(valor){
+    var ldap = ldapNorm(valor);
+    if(!ldap){ mostrarLogin("Digite seu LDAP."); return; }
+    if(!ldapValido(ldap)){ mostrarLogin("Digite só o LDAP, sem @ nem espaços."); return; }
+    sessao = {ldap: ldap, ate: Date.now() + LOGIN_MS};
+    gravarSessao();
+    document.getElementById("loginLdap").value = "";
+    esconderLogin();
+    reavaliarAcesso();
+  }
+  // Sair apaga a entrada e recarrega a página, para não sobrar na tela nada de quem saiu.
+  function sairDoPainel(){
+    apagarSessao();
+    location.reload();
+  }
+  function atualizarQuemLogado(){
+    var quem = document.getElementById("quemLogado"), sair = document.getElementById("btnSair");
+    var mostrar = separacaoLigada() && !!sessao;
+    if(quem){ quem.style.display = mostrar ? "" : "none"; quem.textContent = mostrar ? sessao.ldap : ""; }
+    if(sair) sair.style.display = mostrar ? "" : "none";
+  }
+  // Ao abrir: com entrada válida neste navegador, segue; sem ela, pede o LDAP antes de mostrar qualquer coisa.
+  function iniciarAcesso(){
+    if(!separacaoLigada()) return;
+    sessao = lerSessao();
+    if(!sessao){ mostrarLogin(""); return; }
+    bloquearPainel("Carregando o painel…");
+  }
   // Decide o que esta pessoa vê. Roda depois de cada leitura do Grid, porque cadastro, TL/PS e equipes podem ter mudado.
   // Antes da primeira leitura não decide nada: sem o cadastro, quem não é admin pareceria "sem turno".
   function reavaliarAcesso(){
-    if(!separacaoLigada()){ document.body.classList.remove("sem-admin"); return; }
-    if(!lido) return;
-    if(pessoaErro){ bloquearPainel(pessoaErro); return; }
-    if(!pessoaEmail){ bloquearPainel("Confirmando seu acesso no Grid…"); return; }
-    pessoa = acessoDe(pessoaEmail);
+    if(!separacaoLigada()){ document.body.classList.remove("sem-admin"); esconderLogin(); return; }
+    atualizarQuemLogado();
+    if(!sessao){ mostrarLogin(); return; }
+    esconderLogin();
+    if(!lido){ bloquearPainel("Carregando o painel…"); return; }
+    pessoa = acessoDe(sessao.ldap);
     document.body.classList.toggle("sem-admin", !pessoa.admin);
     var painel = document.getElementById("turnosAdmin");
     if(painel) painel.style.display = pessoa.admin ? "" : "none";
@@ -152,31 +212,8 @@
     atualizarSeletorTurno();
     renderTurnosAdmin(false);
   }
-  // E-mail de quem abre o painel (o Grid informa em /api/v1/me). Sem ele, nada aparece.
-  function identificarPessoa(){
-    return fetch("/api/v1/me", {credentials: "same-origin"}).then(function(r){
-      if(!r.ok) throw new Error("HTTP " + r.status);
-      return r.json();
-    }).then(function(me){
-      var email = emailNorm(me && me.email);
-      if(!email) throw new Error("o Grid não informou o e-mail");
-      return email;
-    });
-  }
-  function iniciarAcesso(){
-    if(!separacaoLigada()) return;
-    bloquearPainel("Confirmando seu acesso no Grid…");
-    identificarPessoa().then(function(email){
-      pessoaEmail = email; pessoaErro = "";
-      reavaliarAcesso();
-    }).catch(function(err){
-      console.error("Acesso não confirmado:", err);
-      pessoaErro = "Não foi possível confirmar seu acesso no Grid. Recarregue a página; se continuar, fale com o administrador do painel.";
-      reavaliarAcesso();
-    });
-  }
 
-  // ----- painel do administrador: responsáveis (TL e PS), equipes e criação de turno -----
+  // ----- painel do administrador: responsáveis (TL e PS, em LDAP), equipes e criação de turno -----
   function registroTurno(id){
     if(!root.turnos || typeof root.turnos !== "object") root.turnos = {};
     if(!root.turnos[id]) root.turnos[id] = {nome: id, tl: [], ps: [], equipes: []};
@@ -191,11 +228,13 @@
         (fixa ? '' : ' <button type="button" class="turno-x" data-act="turno-equipe-remover" data-turno="' + esc(id) + '" data-key="' + esc(e.key) + '" title="Remover equipe" aria-label="Remover ' + esc(e.nome) + '">×</button>') +
       '</span>';
     }).join("");
+    var comEmail = t.tl.concat(t.ps).filter(function(x){ return String(x).indexOf("@") > -1; }).length;
     return '<div class="turno-card" data-turno="' + esc(id) + '">' +
-      '<div class="turno-card-head"><b>' + esc(t.nome) + '</b><span class="hint">' + eq.length + ' equipe(s) · ' + t.tl.length + ' TL · ' + t.ps.length + ' PS</span></div>' +
+      '<div class="turno-card-head"><b>' + esc(t.nome) + '</b><span class="hint">' + eq.length + ' equipe(s) · ' + t.tl.length + ' TL · ' + t.ps.length + ' PS</span>' +
+        (comEmail ? ' <span class="turno-alerta">' + comEmail + ' cadastro(s) com e-mail: troque pelo LDAP</span>' : '') + '</div>' +
       '<div class="turno-campos">' +
-        '<div class="field grow2"><label>TL (e-mails, separados por vírgula)</label><input type="text" data-turno-tl value="' + esc(t.tl.join(", ")) + '" placeholder="tl@empresa.com"></div>' +
-        '<div class="field grow2"><label>PS (e-mails, separados por vírgula)</label><input type="text" data-turno-ps value="' + esc(t.ps.join(", ")) + '" placeholder="ps@empresa.com"></div>' +
+        '<div class="field grow2"><label>TL (LDAP, separados por vírgula)</label><input type="text" data-turno-tl value="' + esc(t.tl.join(", ")) + '" placeholder="ldap.tl"></div>' +
+        '<div class="field grow2"><label>PS (LDAP, separados por vírgula)</label><input type="text" data-turno-ps value="' + esc(t.ps.join(", ")) + '" placeholder="ldap.ps"></div>' +
         '<div class="field" style="flex:0;"><label>&nbsp;</label><button type="button" class="btn" data-act="turno-salvar" data-turno="' + esc(id) + '">Salvar responsáveis</button></div>' +
       '</div>' +
       '<div class="turno-chips">' + chips + '</div>' +
@@ -221,9 +260,11 @@
   }
   function turnoSalvarResponsaveis(id, card){
     if(!ehAdmin() || !card) return;
+    var tl = listaLdaps(card.querySelector("[data-turno-tl]").value), ps = listaLdaps(card.querySelector("[data-turno-ps]").value);
+    var invalidos = tl.invalidos.concat(ps.invalidos);
+    if(invalidos.length){ turnosMsg("Não salvei: use o LDAP de cada pessoa, sem @ (confira: " + invalidos.join(", ") + ")."); return; }
     var reg = registroTurno(id);
-    reg.tl = listaEmails(card.querySelector("[data-turno-tl]").value);
-    reg.ps = listaEmails(card.querySelector("[data-turno-ps]").value);
+    reg.tl = tl.ok; reg.ps = ps.ok;
     gravarCadastro("Responsáveis do " + reg.nome + " salvos: " + reg.tl.length + " TL e " + reg.ps.length + " PS.");
   }
   function turnoAdicionarEquipe(id, card){
@@ -3426,6 +3467,7 @@
     else if(act==="turno-equipe-add"){ turnoAdicionarEquipe(btn.dataset.turno, btn.closest(".turno-card")); }
     else if(act==="turno-equipe-remover"){ turnoRemoverEquipe(btn.dataset.turno, btn.dataset.key); }
     else if(act==="turno-criar"){ turnoCriar(); }
+    else if(act==="sair"){ sairDoPainel(); }
     else if(act==="sec-toggle"){ secToggle(btn.dataset.sec); }
     else if(act==="folga-oculta"){ if(btn.dataset.v==="banco") folgaOcultaBanco = !folgaOcultaBanco; else folgaOcultaPassados = !folgaOcultaPassados; renderFolgas(); }
     else if(act==="filtro-time"){ mudarFiltroTime(btn.dataset.tab, btn.dataset.v); }
@@ -3570,7 +3612,9 @@
   tickClock();
   setInterval(tickClock, 1000);
   document.getElementById("turnoSel").addEventListener("change", function(e){ trocarTurnoPelaTela(e.target.value); });
+  document.getElementById("loginForm").addEventListener("submit", function(e){ e.preventDefault(); entrarPainel(document.getElementById("loginLdap").value); });
   iniciarAcesso();
+  setInterval(function(){ if(sessao && !(sessao.ate > Date.now())) sairDoPainel(); }, 30000); // 1 hora depois da entrada, pede o LDAP de novo
   loadAndRender();
 
 })();
