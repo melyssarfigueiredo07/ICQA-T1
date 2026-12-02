@@ -24,7 +24,248 @@
   var UNIFICADO_VIEWS = ["calendario","aniversarios","dimensionamento"];
   var filtroTime = {calendario:"todos", aniversarios:"todos", dimensionamento:"todos"};
   var root = { times:{} };
-  function timeDef(key){ return TIMES.filter(function(t){ return t.key===(key||timeAtual); })[0] || TIMES[0]; }
+  function timeDef(key){ var k = key||timeAtual; return TIMES.filter(function(t){ return t.key===k; })[0] || TIMES_BASE.filter(function(t){ return t.key===k; })[0] || TIMES[0]; }
+
+  // ---------- turnos: cada pessoa vê só o turno em que é TL ou PS ----------
+  // O T1 são os times atuais (TIMES_BASE). Os demais turnos e seus responsáveis ficam em root.turnos, no mesmo
+  // documento do Grid. A separação é só na tela: quem consegue abrir o documento lê o estado inteiro.
+  // Administradores (turnos-config.js, PAINEL_ADMINS) veem todos os turnos e cadastram TL, PS e equipes.
+  // TIMES passa a ser só o turno ativo: o resto do painel já trabalha em cima de TIMES.
+  var TIMES_BASE = TIMES.slice();
+  var TURNO_BASE = "T1", turnoAtivo = TURNO_BASE, turnoAplicado = false, TURNO_CHAVE = "painel-reps-turno";
+  var pessoa = null, pessoaEmail = "", pessoaErro = ""; // pessoa = {email, admin, turnos} depois de /api/v1/me
+  var assinaturaEquipes = "", assinaturaAdmin = "";
+  function separacaoLigada(){ return Array.isArray(window.PAINEL_ADMINS) && window.PAINEL_ADMINS.length > 0; }
+  function ehAdmin(){ return !!(pessoa && pessoa.admin); }
+  function emailNorm(s){ return String(s == null ? "" : s).trim().toLowerCase(); }
+  // E-mails digitados (separados por vírgula, espaço ou ponto e vírgula): sem repetição e só os que têm "@".
+  function listaEmails(texto){
+    var vistos = {}, lista = [];
+    String(texto || "").split(/[\s,;]+/).forEach(function(s){
+      var e = emailNorm(s);
+      if(e.indexOf("@") > 0 && !vistos[e]){ vistos[e] = true; lista.push(e); }
+    });
+    return lista;
+  }
+  // Cadastro dos turnos para leitura (não grava nada). O T1 existe sempre e vem primeiro.
+  function turnosCadastro(){
+    var bruto = root && root.turnos && typeof root.turnos === "object" ? root.turnos : {}, out = {};
+    var ids = [TURNO_BASE].concat(Object.keys(bruto).filter(function(id){ return id !== TURNO_BASE; }));
+    ids.forEach(function(id){
+      var t = bruto[id] || {};
+      out[id] = {nome: t.nome || id, tl: Array.isArray(t.tl) ? t.tl : [], ps: Array.isArray(t.ps) ? t.ps : [], equipes: Array.isArray(t.equipes) ? t.equipes : []};
+    });
+    return out;
+  }
+  // Times de um turno: no T1, os de TIMES_BASE; nos outros, os cadastrados pelo administrador (com todas as abas).
+  function equipesDoTurno(id){
+    var t = turnosCadastro()[id];
+    var base = id === TURNO_BASE ? TIMES_BASE.slice() : [];
+    var extras = t ? t.equipes.filter(function(e){ return e && e.key && e.nome; }).map(function(e){ return {key: e.key, nome: e.nome, areaFixa: {}}; }) : [];
+    return base.concat(extras);
+  }
+  // O que a pessoa vê: administrador vê todos os turnos; TL ou PS, só os turnos em que está cadastrado.
+  function acessoDe(email){
+    var e = emailNorm(email);
+    if(!e) return {email: "", admin: false, turnos: []};
+    var admin = (window.PAINEL_ADMINS || []).map(emailNorm).indexOf(e) > -1;
+    var cad = turnosCadastro();
+    var turnos = Object.keys(cad).filter(function(id){
+      if(!equipesDoTurno(id).length) return false;
+      return admin || cad[id].tl.concat(cad[id].ps).map(emailNorm).indexOf(e) > -1;
+    });
+    turnos.sort(function(a, b){ return (a === TURNO_BASE ? 0 : 1) - (b === TURNO_BASE ? 0 : 1); });
+    return {email: e, admin: admin, turnos: turnos};
+  }
+  // Põe os times do turno no lugar dos times ativos. "trocouTurno" = o primeiro time do turno passa a ser o ativo.
+  function aplicarTurno(id, trocouTurno){
+    turnoAtivo = id;
+    var eq = equipesDoTurno(id);
+    TIMES.length = 0;
+    eq.forEach(function(t){ TIMES.push(t); });
+    assinaturaEquipes = id + "|" + eq.map(function(t){ return t.key; }).join(",");
+    if(trocouTurno || !TIMES.some(function(t){ return t.key === timeAtual; })) timeAtual = TIMES[0].key;
+    limparFiltros();
+    formAberto = {}; formAntes = {};
+    dimUndo = null; dimMsg = "";
+    usarDados(root);
+    resetRepForm(); resetTaskForm(); resetPontoForm(); resetLostForm(); resetFolgaForm();
+    formPadrao();
+    buildTimeSel();
+    renderAll();
+  }
+  function lerTurnoSalvo(){ try { return localStorage.getItem(TURNO_CHAVE) || ""; } catch(e){ return ""; } }
+  function guardarTurnoSalvo(id){ try { localStorage.setItem(TURNO_CHAVE, id); } catch(e){} }
+  // Seletor de turno: aparece quando a separação está ligada. Com um turno só, fica desabilitado (mostra onde a pessoa está).
+  function atualizarSeletorTurno(){
+    var sel = document.getElementById("turnoSel");
+    if(!sel) return;
+    var mostrar = separacaoLigada() && !!pessoa && pessoa.turnos.length > 0;
+    sel.style.display = mostrar ? "" : "none";
+    if(!mostrar) return;
+    var cad = turnosCadastro();
+    sel.innerHTML = pessoa.turnos.map(function(id){ return '<option value="'+esc(id)+'">'+esc(cad[id].nome)+'</option>'; }).join("");
+    sel.value = turnoAtivo;
+    sel.disabled = pessoa.turnos.length < 2;
+  }
+  function trocarTurnoPelaTela(id){
+    if(!pessoa || pessoa.turnos.indexOf(id) < 0 || id === turnoAtivo) return;
+    guardarTurnoSalvo(id);
+    aplicarTurno(id, true);
+    atualizarSeletorTurno();
+    renderTurnosAdmin(false);
+  }
+  function bloquearPainel(msg){
+    document.body.classList.add("gate-bloqueado");
+    var el = document.getElementById("gateMsg");
+    if(el){ el.textContent = msg; el.style.display = "block"; }
+  }
+  function liberarPainel(){
+    document.body.classList.remove("gate-bloqueado");
+    var el = document.getElementById("gateMsg");
+    if(el){ el.textContent = ""; el.style.display = "none"; }
+  }
+  // Decide o que esta pessoa vê. Roda depois de cada leitura do Grid, porque cadastro, TL/PS e equipes podem ter mudado.
+  // Antes da primeira leitura não decide nada: sem o cadastro, quem não é admin pareceria "sem turno".
+  function reavaliarAcesso(){
+    if(!separacaoLigada()){ document.body.classList.remove("sem-admin"); return; }
+    if(!lido) return;
+    if(pessoaErro){ bloquearPainel(pessoaErro); return; }
+    if(!pessoaEmail){ bloquearPainel("Confirmando seu acesso no Grid…"); return; }
+    pessoa = acessoDe(pessoaEmail);
+    document.body.classList.toggle("sem-admin", !pessoa.admin);
+    var painel = document.getElementById("turnosAdmin");
+    if(painel) painel.style.display = pessoa.admin ? "" : "none";
+    if(!pessoa.turnos.length){
+      bloquearPainel("Você não está cadastrado como TL ou PS de nenhum turno. Fale com o administrador do painel.");
+      atualizarSeletorTurno();
+      return;
+    }
+    liberarPainel();
+    var quero = turnoAplicado ? turnoAtivo : (lerTurnoSalvo() || turnoAtivo);
+    var escolhido = pessoa.turnos.indexOf(quero) > -1 ? quero : pessoa.turnos[0];
+    var assinatura = escolhido + "|" + equipesDoTurno(escolhido).map(function(t){ return t.key; }).join(",");
+    if(!turnoAplicado || assinatura !== assinaturaEquipes){
+      turnoAplicado = true;
+      aplicarTurno(escolhido, escolhido !== turnoAtivo);
+    }
+    atualizarSeletorTurno();
+    renderTurnosAdmin(false);
+  }
+  // E-mail de quem abre o painel (o Grid informa em /api/v1/me). Sem ele, nada aparece.
+  function identificarPessoa(){
+    return fetch("/api/v1/me", {credentials: "same-origin"}).then(function(r){
+      if(!r.ok) throw new Error("HTTP " + r.status);
+      return r.json();
+    }).then(function(me){
+      var email = emailNorm(me && me.email);
+      if(!email) throw new Error("o Grid não informou o e-mail");
+      return email;
+    });
+  }
+  function iniciarAcesso(){
+    if(!separacaoLigada()) return;
+    bloquearPainel("Confirmando seu acesso no Grid…");
+    identificarPessoa().then(function(email){
+      pessoaEmail = email; pessoaErro = "";
+      reavaliarAcesso();
+    }).catch(function(err){
+      console.error("Acesso não confirmado:", err);
+      pessoaErro = "Não foi possível confirmar seu acesso no Grid. Recarregue a página; se continuar, fale com o administrador do painel.";
+      reavaliarAcesso();
+    });
+  }
+
+  // ----- painel do administrador: responsáveis (TL e PS), equipes e criação de turno -----
+  function registroTurno(id){
+    if(!root.turnos || typeof root.turnos !== "object") root.turnos = {};
+    if(!root.turnos[id]) root.turnos[id] = {nome: id, tl: [], ps: [], equipes: []};
+    return root.turnos[id];
+  }
+  function turnosMsg(texto){ var el = document.getElementById("turnosAdminMsg"); if(el) el.textContent = texto || ""; }
+  function turnoCardHTML(id, t){
+    var eq = equipesDoTurno(id);
+    var chips = eq.map(function(e){
+      var fixa = TIMES_BASE.some(function(b){ return b.key === e.key; });
+      return '<span class="turno-chip">' + esc(e.nome) +
+        (fixa ? '' : ' <button type="button" class="turno-x" data-act="turno-equipe-remover" data-turno="' + esc(id) + '" data-key="' + esc(e.key) + '" title="Remover equipe" aria-label="Remover ' + esc(e.nome) + '">×</button>') +
+      '</span>';
+    }).join("");
+    return '<div class="turno-card" data-turno="' + esc(id) + '">' +
+      '<div class="turno-card-head"><b>' + esc(t.nome) + '</b><span class="hint">' + eq.length + ' equipe(s) · ' + t.tl.length + ' TL · ' + t.ps.length + ' PS</span></div>' +
+      '<div class="turno-campos">' +
+        '<div class="field grow2"><label>TL (e-mails, separados por vírgula)</label><input type="text" data-turno-tl value="' + esc(t.tl.join(", ")) + '" placeholder="tl@empresa.com"></div>' +
+        '<div class="field grow2"><label>PS (e-mails, separados por vírgula)</label><input type="text" data-turno-ps value="' + esc(t.ps.join(", ")) + '" placeholder="ps@empresa.com"></div>' +
+        '<div class="field" style="flex:0;"><label>&nbsp;</label><button type="button" class="btn" data-act="turno-salvar" data-turno="' + esc(id) + '">Salvar responsáveis</button></div>' +
+      '</div>' +
+      '<div class="turno-chips">' + chips + '</div>' +
+      '<div class="turno-novo-equipe"><div class="field grow2"><label>Nova equipe</label><input type="text" data-turno-equipe placeholder="Nome da equipe"></div>' +
+        '<div class="field" style="flex:0;"><label>&nbsp;</label><button type="button" class="btn" data-act="turno-equipe-add" data-turno="' + esc(id) + '">Adicionar equipe</button></div></div>' +
+    '</div>';
+  }
+  // Redesenha só quando o cadastro mudou: senão some o que o administrador está digitando a cada leitura.
+  function renderTurnosAdmin(forcar){
+    var lista = document.getElementById("turnosAdminLista");
+    if(!lista || !ehAdmin()) return;
+    var cad = turnosCadastro(), assinatura = JSON.stringify(cad);
+    if(!forcar && assinatura === assinaturaAdmin) return;
+    assinaturaAdmin = assinatura;
+    lista.innerHTML = Object.keys(cad).map(function(id){ return turnoCardHTML(id, cad[id]); }).join("");
+  }
+  // Grava o cadastro e atualiza o que depende dele (seletor de turno, times e painel do administrador).
+  function gravarCadastro(msg){
+    scheduleSave();
+    reavaliarAcesso();
+    renderTurnosAdmin(true);
+    turnosMsg(msg);
+  }
+  function turnoSalvarResponsaveis(id, card){
+    if(!ehAdmin() || !card) return;
+    var reg = registroTurno(id);
+    reg.tl = listaEmails(card.querySelector("[data-turno-tl]").value);
+    reg.ps = listaEmails(card.querySelector("[data-turno-ps]").value);
+    gravarCadastro("Responsáveis do " + reg.nome + " salvos: " + reg.tl.length + " TL e " + reg.ps.length + " PS.");
+  }
+  function turnoAdicionarEquipe(id, card){
+    if(!ehAdmin() || !card) return;
+    var campo = card.querySelector("[data-turno-equipe]");
+    var nome = String(campo.value || "").trim().replace(/\s+/g, " ");
+    if(!nome){ turnosMsg("Digite o nome da equipe."); return; }
+    var reg = registroTurno(id);
+    if(equipesDoTurno(id).some(function(t){ return normNome(t.nome) === normNome(nome); })){ turnosMsg("Já existe a equipe \"" + nome + "\" no " + reg.nome + "."); return; }
+    reg.equipes = (reg.equipes || []).concat([{key: "eq-" + uid(), nome: nome}]);
+    campo.value = "";
+    gravarCadastro("Equipe \"" + nome + "\" adicionada ao " + reg.nome + ".");
+  }
+  function turnoRemoverEquipe(id, key){
+    if(!ehAdmin()) return;
+    var eq = equipesDoTurno(id), alvo = eq.filter(function(t){ return t.key === key; })[0];
+    if(!alvo) return;
+    if(TIMES_BASE.some(function(t){ return t.key === key; })){ turnosMsg("As equipes do T1 não são removidas por aqui."); return; }
+    if(eq.length < 2){ turnosMsg("O turno precisa ter pelo menos uma equipe."); return; }
+    var reg = registroTurno(id);
+    reg.equipes = (reg.equipes || []).filter(function(e){ return e.key !== key; });
+    gravarCadastro("Equipe \"" + alvo.nome + "\" removida do " + reg.nome + ". Os dados dela continuam no Grid, só deixam de aparecer.");
+  }
+  function turnoCriar(){
+    if(!ehAdmin()) return;
+    var campoNome = document.getElementById("turnoNovoNome"), campoEq = document.getElementById("turnoNovoEquipes");
+    var nome = String(campoNome.value || "").trim().replace(/\s+/g, " ");
+    if(!nome){ turnosMsg("Digite o nome do turno, por exemplo T2."); return; }
+    var cad = turnosCadastro();
+    if(Object.keys(cad).some(function(id){ return normNome(id) === normNome(nome); })){ turnosMsg("Já existe o turno " + nome + "."); return; }
+    var nomes = [], vistos = {};
+    String(campoEq.value || "").split(",").forEach(function(s){
+      var n = s.trim().replace(/\s+/g, " "), k = normNome(n);
+      if(n && !vistos[k]){ vistos[k] = true; nomes.push(n); }
+    });
+    if(!nomes.length){ turnosMsg("Informe pelo menos uma equipe para o turno, separadas por vírgula."); return; }
+    var reg = registroTurno(nome);
+    reg.nome = nome; reg.tl = []; reg.ps = [];
+    reg.equipes = nomes.map(function(n){ return {key: "eq-" + uid(), nome: n}; });
+    campoNome.value = ""; campoEq.value = "";
+    gravarCadastro(nome + " criado com " + nomes.length + " equipe(s). Agora cadastre o TL e o PS.");
+  }
   var state = novoEstado();
   var editing = { rep:null, ponto:null, lost:null, task:null, folga:null };
   var pollTimer = null;
@@ -470,6 +711,7 @@
     lastUpdatedAt = res.updated_at;
     usarDados(res.state);
     if(temDados(res.state)) teveDados = true;
+    reavaliarAcesso(); // cadastro de turnos, TL/PS e equipes pode ter mudado
   }
   // ---------- Calendário unificado ----------
   // No seletor de time, "Calendário unificado" mostra o Calendário com os dois times juntos. `state` vira a junção
@@ -577,7 +819,7 @@
       root = raw;
     }else{
       root = { times:{} };
-      if(Object.keys(raw).length){ root.times[TIMES[0].key] = raw; }
+      if(Object.keys(raw).length){ root.times[TIMES_BASE[0].key] = raw; }
     }
     state = root.times[timeAtual] = Object.assign(novoEstado(), root.times[timeAtual]||{});
     if(!Array.isArray(state.folgas)) state.folgas = [];
@@ -586,7 +828,7 @@
     migrateReps();
     migrateTasks();
     // as tarefas iniciais de cada time existem desde a leitura (a guia unificada mostra o Harley sem trocar de time)
-    TIMES.forEach(function(t){ comTime(t.key, function(){ seedTasks(t.key); }); });
+    TIMES_BASE.concat(TIMES).forEach(function(t){ comTime(t.key, function(){ seedTasks(t.key); }); });
     atualizarEstadoAtivo();
     aplicarTopo();
     ajustarAbas();
@@ -665,10 +907,10 @@
   }
   function buildTimeSel(){
     var sel = document.getElementById("timeSel");
-    sel.innerHTML = TIMES.map(function(t){ return '<option value="'+t.key+'">'+t.nome+'</option>'; }).join("") +
+    sel.innerHTML = TIMES.map(function(t){ return '<option value="'+esc(t.key)+'">'+esc(t.nome)+'</option>'; }).join("") +
       '<option value="'+UNIFICADO+'">Calendário unificado</option>';
-    sel.value = timeAtual;
-    sel.addEventListener("change", function(e){ trocarTime(e.target.value); });
+    sel.value = modoUnificado ? UNIFICADO : timeAtual;
+    sel.onchange = function(e){ trocarTime(e.target.value); }; // onchange: refazer a lista (ao trocar de turno) não empilha ouvintes
   }
   function startPolling(){
     if(pollTimer) return;
@@ -687,6 +929,7 @@
       lido = true;
       aviso("");
       document.body.classList.remove("is-loading");
+      reavaliarAcesso(); // só agora decide o acesso: o cadastro já foi lido
       formPadrao();
       renderAll();
       startPolling();
@@ -2708,7 +2951,7 @@
     return s.indexOf("harley") > -1 ? "harley" : (s.indexOf("vinicius") > -1 ? "vinicius" : "");
   }
   function timeDoNomeForms(nome){
-    var achados = TIMES.filter(function(t){ return repDoNomePedido(t.key, nome) !== ""; });
+    var achados = TIMES_BASE.filter(function(t){ return repDoNomePedido(t.key, nome) !== ""; }); // as respostas do forms são do T1
     return achados.length === 1 ? achados[0].key : "";
   }
   // Importa as respostas lidas como pedidos pendentes. "prefixo" (opcional) abre a mensagem, ex.: de onde vieram as linhas.
@@ -2758,7 +3001,7 @@
   // Pedidos do forms ainda sem aviso (avisoChat === false). Pedidos antigos, sem o campo, não são avisados.
   function avisosPendentes(){
     var lista = [];
-    TIMES.forEach(function(t){ pedidosDoTime(t.key).forEach(function(p){ if(p.origem === "forms" && p.avisoChat === false && p.status === "pendente") lista.push({key:t.key, p:p}); }); });
+    TIMES_BASE.forEach(function(t){ pedidosDoTime(t.key).forEach(function(p){ if(p.origem === "forms" && p.avisoChat === false && p.status === "pendente") lista.push({key:t.key, p:p}); }); });
     return lista;
   }
   // Manda o aviso de cada solicitação pendente, uma vez. Se falhar, o pedido segue pendente e o próximo ciclo tenta de novo.
@@ -2797,7 +3040,7 @@
   function formsImportar(linhas, col, prefixo, silencioso){
     var status = document.getElementById("formsStatus");
     var jaTem = {};
-    TIMES.forEach(function(t){ pedidosDoTime(t.key).forEach(function(p){ if(p.chave) jaTem[p.chave] = true; }); });
+    TIMES_BASE.forEach(function(t){ pedidosDoTime(t.key).forEach(function(p){ if(p.chave) jaTem[p.chave] = true; }); }); // checagem de repetidos olha o T1 em qualquer turno
     var res = {criados:0, repetidos:0, semTime:[], tipo:[], semData:[]};
     linhas.forEach(function(linha, n){
       var v = function(k){ return col[k] >= 0 ? String(linha[col[k]] || "").trim() : ""; };
@@ -3179,6 +3422,10 @@
     else if(act==="folga-tipo"){ document.getElementById("folgaTipo").value = btn.dataset.v; folgaTocado = true; folgaFormMudou(); }
     else if(act==="folga-per"){ folgaFiltroPer = btn.dataset.v; renderFolgas(); }
     else if(act==="chat-salvar"){ chatConfigSalvar(); }
+    else if(act==="turno-salvar"){ turnoSalvarResponsaveis(btn.dataset.turno, btn.closest(".turno-card")); }
+    else if(act==="turno-equipe-add"){ turnoAdicionarEquipe(btn.dataset.turno, btn.closest(".turno-card")); }
+    else if(act==="turno-equipe-remover"){ turnoRemoverEquipe(btn.dataset.turno, btn.dataset.key); }
+    else if(act==="turno-criar"){ turnoCriar(); }
     else if(act==="sec-toggle"){ secToggle(btn.dataset.sec); }
     else if(act==="folga-oculta"){ if(btn.dataset.v==="banco") folgaOcultaBanco = !folgaOcultaBanco; else folgaOcultaPassados = !folgaOcultaPassados; renderFolgas(); }
     else if(act==="filtro-time"){ mudarFiltroTime(btn.dataset.tab, btn.dataset.v); }
@@ -3322,6 +3569,8 @@
   if(document.fonts && document.fonts.ready) document.fonts.ready.then(medirNav);
   tickClock();
   setInterval(tickClock, 1000);
+  document.getElementById("turnoSel").addEventListener("change", function(e){ trocarTurnoPelaTela(e.target.value); });
+  iniciarAcesso();
   loadAndRender();
 
 })();

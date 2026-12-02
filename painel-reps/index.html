@@ -8,6 +8,7 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="styles.css">
+<link rel="stylesheet" href="turnos.css">
 </head>
 <body class="is-loading">
 
@@ -24,6 +25,7 @@
       <div class="topbar-right-group">
         <span class="save-state" id="saveState" data-s="idle" title="Situação da gravação no Grid"><i class="ss-dot"></i><span class="ss-txt">Salvo</span></span>
         <button class="btn-backup" data-act="backup-open" title="Backup e restauração dos dados">💾 Backup</button>
+        <select class="time-sel" id="turnoSel" title="Turno" aria-label="Turno" style="display:none;"></select>
         <select class="time-sel" id="timeSel" title="Time" aria-label="Time"></select>
         <span class="live-badge"><span class="live-dot"></span>Ao vivo</span>
         <div class="date-pill" id="clockFoot">—</div>
@@ -35,6 +37,7 @@
   </div>
 
   <div class="aviso-grid" id="avisoGrid" style="display:none;"></div>
+  <div class="aviso-grid gate-msg" id="gateMsg" style="display:none;" role="status"></div>
   <div class="main">
 
     <!-- EQUIPE -->
@@ -46,6 +49,18 @@
         </div>
         <div class="view-meta" id="equipeMeta"></div>
       </div>
+
+      <section class="panel turnos-admin" id="turnosAdmin" style="display:none;" aria-label="Turnos e responsáveis">
+        <div class="panel-title">Turnos e responsáveis <small class="hint" style="font-weight:500;">só administradores</small></div>
+        <div class="hint">Cada TL ou PS vê somente o próprio turno, no mesmo link. O T1 são os times atuais. Use e-mails corporativos.</div>
+        <div id="turnosAdminLista"></div>
+        <div class="turno-novo">
+          <div class="field"><label>Novo turno</label><input type="text" id="turnoNovoNome" placeholder="Ex.: T2" maxlength="20"></div>
+          <div class="field grow2"><label>Equipes do turno (separadas por vírgula)</label><input type="text" id="turnoNovoEquipes" placeholder="Ex.: Time Alfa, Time Beta"></div>
+          <div class="field" style="flex:0;"><label>&nbsp;</label><button type="button" class="btn btn-primary" data-act="turno-criar">Criar turno</button></div>
+        </div>
+        <div class="hint" id="turnosAdminMsg"></div>
+      </section>
 
       <div class="team-card" id="equipeStrip" aria-busy="true">
         <div class="tc-head">
@@ -715,6 +730,7 @@
 <script src="/d/_assets/grid-sdk.js"></script>
 <script>if(window.Grid) Grid.configure({docId:"01M32FJN749JESZP7A0YTSZKRT"});</script>
 <script src="escalas.js"></script>
+<script src="turnos-config.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

@@ -1,0 +1,20 @@
+/* ---------- turnos: cada pessoa vê o próprio turno (separação só na tela) ---------- */
+body.gate-bloqueado #subnav,
+body.gate-bloqueado .main > .view,
+body.gate-bloqueado #timeSel,
+body.gate-bloqueado #teamNameInput,
+body.gate-bloqueado .btn-backup{display:none !important;}
+body.sem-admin .btn-backup,
+body.sem-admin .forms-importa{display:none !important;}
+.gate-msg{background:var(--panel-2); color:var(--text); border-bottom:1px solid var(--line); font-weight:600;}
+.turnos-admin{margin:0 0 18px;}
+.turno-card{border:1px solid var(--line); border-radius:var(--radius); padding:12px 14px; margin-top:12px;}
+.turno-card-head{display:flex; align-items:baseline; gap:10px; margin-bottom:8px; flex-wrap:wrap;}
+.turno-campos, .turno-novo, .turno-novo-equipe{display:flex; gap:12px; flex-wrap:wrap; align-items:flex-end;}
+.turno-novo{margin-top:14px;}
+.turno-novo-equipe{margin-top:10px;}
+.turno-chips{display:flex; flex-wrap:wrap; gap:6px; margin-top:10px;}
+.turno-chip{display:inline-flex; align-items:center; gap:4px; background:var(--panel-2); border:1px solid var(--line); border-radius:999px; padding:3px 6px 3px 10px; font-size:12.5px; font-weight:600;}
+.turno-x{border:none; background:transparent; color:var(--text-dim); cursor:pointer; font-size:15px; line-height:1; padding:0 4px;}
+.turno-x:hover{color:var(--rust);}
+.turno-campos .btn, .turno-novo .btn, .turno-novo-equipe .btn{white-space:nowrap;}
