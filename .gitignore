@@ -1,3 +1,6 @@
 # gerados pelo subir_no_grid.py
 .controle-rq-grid.json
 controle-rq-grid.zip
+
+# dependências dos testes (npm install)
+node_modules/

@@ -1,0 +1,11 @@
+{
+  "name": "controle-rq",
+  "private": true,
+  "description": "Controle de RQ (ICQA RJ02): app para o Grid, suítes de teste e ferramentas de publicação",
+  "scripts": {
+    "testes": "node testes/rodar-todos.js"
+  },
+  "devDependencies": {
+    "playwright": "1.63.0"
+  }
+}
