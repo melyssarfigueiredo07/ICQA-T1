@@ -2,6 +2,8 @@
 
 Instruções para agentes (Codex e similares) que trabalham neste repositório. Este arquivo vale para o projeto inteiro. As regras gerais do usuário ficam no AGENTS.md global (`~/.codex/AGENTS.md`).
 
+Estado atual, consulta e próximos passos: leia `HANDOFF.md` logo depois deste arquivo.
+
 ## O que é o projeto
 
 Controle de RQ do ICQA RJ02: app web estático que roda dentro do Grid (plataforma de documentos da MELI, em iframe). Controla as baixas de RQ (solicitações de baixa de estoque): lançamento em grade, salvamento de lote, planilha de solicitação de baixa (modelo "Baja de RQ"), fila e notificações de reingresso, relatório, cadastro de responsáveis, envio para o Google Planilhas e detalhe da SKU com valor em seguro (base do BRRJ02).
