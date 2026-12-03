@@ -48,6 +48,12 @@
     unauthorized: 'você não tem acesso a este controle no Grid',
     google_workspace_api: 'o Google Planilhas recusou a gravação. Tente de novo em instantes'
   };
+  // base de SKUs (estoque no BRRJ02 e valor em seguro): dataset publicado no Grid pelo atualizar_base_skus.py
+  const BASE_SKU_DATASET = 'base_skus_brrj02';
+  const BASE_SKU_MINUTOS = 30;   // a base é lida de novo de tempos em tempos
+  let baseSkus = null;           // Map SKU -> detalhe; null enquanto a base não foi lida
+  let baseSkusMsg = '';          // o que dizer quando a base não está disponível
+  let baseSkusAtualizada = '';   // quando o job publicou a base (ATUALIZADO_EM)
 
   // ---------- utilidades ----------
   const $ = s => document.querySelector(s);
@@ -450,10 +456,89 @@
     const opts = [['', '— motivo —'], ...Object.keys(MOTIVOS).map(k => [k, MOTIVOS[k].label])];
     return `<select ${attrs}>${opts.map(([v, t]) => `<option value="${v}" ${v === (atual || '') ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select>`;
   }
+  // ---------- base de SKUs: detalhe da SKU e valor em seguro (dataset do Grid) ----------
+  const skuKey = s => String(s ?? '').trim().toUpperCase();
+  const brl = v => (v == null || isNaN(v)) ? '—' : Number(v).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+  const detalheDe = sku => (baseSkus && skuKey(sku) ? (baseSkus.get(skuKey(sku)) || null) : null);
+  // o que aparece sob o SKU no lançamento: descrição, marca, seller, estoque no BRRJ02 e seguro do estoque
+  function detalheSkuHTML(sku) {
+    if (!skuKey(sku)) return '';
+    if (!baseSkus) return (window.Grid && baseSkusMsg) ? `<span>${esc(baseSkusMsg)}</span>` : '';
+    const d = detalheDe(sku);
+    if (!d) return '<span class="pend-txt">SKU não encontrada na base (sem estoque no BRRJ02 na última atualização)</span>';
+    const seguro = d.valorTotal != null ? ` · ${esc(brl(d.valorTotal))} em seguro` : '';
+    return `<span title="${esc(d.descricao)}">${esc(d.descricao || 'sem descrição')}</span><br>`
+      + `<span>${esc(d.marca || 'sem marca')} · ${esc(d.seller || 'sem seller')} · estoque ${esc(d.estoque)} un.${seguro}</span>`;
+  }
+  // valor em seguro da linha: unitário e unitário × quantidade lançada
+  function seguroLinhaHTML(sku, qtd) {
+    const d = detalheDe(sku);
+    if (!d || d.custoUnit == null) return '';
+    const q = Number(qtd) || 0;
+    return q
+      ? `seguro ${esc(brl(d.custoUnit))} × ${esc(q)} = <strong>${esc(brl(d.custoUnit * q))}</strong>`
+      : `seguro ${esc(brl(d.custoUnit))} por unidade`;
+  }
+  // dados da base guardados na baixa no momento do salvamento (ficam mesmo que a base mude depois)
+  function snapshotSku(sku) {
+    const d = detalheDe(sku);
+    return {
+      descricaoSku: d ? d.descricao : '', marcaSku: d ? d.marca : '', sellerSku: d ? d.seller : '',
+      seguroUnit: d && d.custoUnit != null ? d.custoUnit : null
+    };
+  }
+  // atualiza o detalhe e o seguro de uma linha da lançamento sem redesenhar a tabela (o foco continua no campo)
+  function atualizarDetalheLinha(tr) {
+    const sku = tr.querySelector('[data-m="sku"]')?.value;
+    const qtd = tr.querySelector('[data-m="quantidade"]')?.value;
+    const det = tr.querySelector('[data-det]'), seg = tr.querySelector('[data-seg]');
+    if (det) det.innerHTML = detalheSkuHTML(sku);
+    if (seg) seg.innerHTML = seguroLinhaHTML(sku, qtd);
+  }
+  function atualizarBaseStatus() {
+    const el = $('#base-status');
+    if (!el) return;
+    if (!baseSkus) { el.textContent = `Base de SKUs: ${baseSkusMsg || 'carregando…'}`; return; }
+    const quando = baseSkusAtualizada ? ` · atualizada ${fmtDataHora(baseSkusAtualizada)}` : '';
+    el.textContent = `Base de SKUs: ${baseSkus.size} SKUs${quando}${baseSkusMsg ? ` · ${baseSkusMsg}` : ''}`;
+  }
+  // lê a base publicada no Grid; se ela não estiver disponível, o lançamento segue sem o detalhe
+  async function carregarBaseSkus() {
+    if (!window.Grid || !window.Grid.dataset) {
+      baseSkusMsg = 'disponível só dentro do Grid';
+      atualizarBaseStatus();
+      return;
+    }
+    try {
+      window.Grid.configure({ docId: GOOGLE_DOC_ID });
+      const linhas = await window.Grid.dataset(BASE_SKU_DATASET).load();
+      if (!Array.isArray(linhas)) throw new Error('formato da base não reconhecido');
+      const mapa = new Map();
+      for (const l of linhas) {
+        const sku = skuKey(l.SKU);
+        if (!sku) continue;
+        mapa.set(sku, {
+          descricao: l.DESCRICAO || '', marca: l.MARCA || '', seller: l.SELLER || '', dominio: l.DOMINIO || '',
+          estoque: Number(l.QTD) || 0,
+          custoUnit: l.CUSTO_UNIT_BRL == null ? null : Number(l.CUSTO_UNIT_BRL),
+          valorTotal: l.VALOR_TOTAL_BRL == null ? null : Number(l.VALOR_TOTAL_BRL)
+        });
+      }
+      baseSkus = mapa;
+      baseSkusAtualizada = linhas.length ? (linhas[0].ATUALIZADO_EM || '') : '';
+      baseSkusMsg = '';
+    } catch (err) {
+      // a última base lida continua valendo; o aviso diz o motivo
+      const motivo = (err && (err.detail || err.message)) || 'falha ao ler';
+      baseSkusMsg = `${baseSkus ? 'não consegui atualizar' : 'indisponível'} (${motivo})`;
+    }
+    atualizarBaseStatus();
+    renderSoon();
+  }
   function rowHTML(b) {
     return `
-      <td><input data-f="sku" class="sku" value="${esc(b.sku)}"></td>
-      <td><input data-f="quantidade" type="number" min="1" step="1" value="${esc(b.quantidade)}"></td>
+      <td><input data-f="sku" class="sku" value="${esc(b.sku)}"><div class="sku-det" title="${esc(b.descricaoSku || '')}">${esc(b.descricaoSku || '')}</div></td>
+      <td><input data-f="quantidade" type="number" min="1" step="1" value="${esc(b.quantidade)}">${b.seguroUnit != null ? `<div class="sku-det">seguro ${esc(brl(b.seguroUnit))} × ${esc(b.quantidade)} = <strong>${esc(brl(b.seguroUnit * (Number(b.quantidade) || 0)))}</strong></div>` : ''}</td>
       <td><input data-f="origemReingresso" list="dl-origem" value="${esc(b.origemReingresso)}"></td>
       <td><select data-f="responsavel">${respOpts(b.responsavel)}</select></td>
       <td data-turno>${turnoHTML(turnoOf(b))}</td>
@@ -512,8 +597,8 @@
     tb.innerHTML = rows.length ? rows.map((r, i) => `
       <tr data-id="${esc(r.id)}">
         <td class="idx">${i + 1}</td>
-        <td><input data-m="sku" class="sku" value="${esc(r.sku)}" autocomplete="off"></td>
-        <td><input data-m="quantidade" type="number" min="1" step="1" value="${esc(r.quantidade)}"></td>
+        <td><input data-m="sku" class="sku" value="${esc(r.sku)}" autocomplete="off"><div class="sku-det" data-det>${detalheSkuHTML(r.sku)}</div></td>
+        <td><input data-m="quantidade" type="number" min="1" step="1" value="${esc(r.quantidade)}"><div class="sku-det" data-seg>${seguroLinhaHTML(r.sku, r.quantidade)}</div></td>
         <td><input data-m="origemReingresso" list="dl-origem" value="${esc(r.origemReingresso)}" autocomplete="off"></td>
         <td>${motivoSelect(r.motivo, 'data-m="motivo"')}<label class="sem-reing" ${r.motivo === 'saldo' ? '' : 'hidden'}><input type="checkbox" data-m="semReingresso" ${r.semReingresso ? 'checked' : ''}> Não irá fazer reingresso</label></td>
         <td><input data-m="skuReingresso" class="sku" value="${esc(r.skuReingresso)}" autocomplete="off"></td>
@@ -526,8 +611,9 @@
   }
   function updateMassaStats() {
     const linhas = view.rascunhos;
-    const ok = linhas.filter(completa).length;
-    $('#massa-stats').textContent = `${linhas.length} ${linhas.length === 1 ? 'linha' : 'linhas'} · ${ok} completa${ok === 1 ? '' : 's'}`;
+    const completas = linhas.filter(completa);
+    const seguro = completas.reduce((s, r) => { const d = detalheDe(r.sku); return d && d.custoUnit != null ? s + d.custoUnit * (Number(r.quantidade) || 0) : s; }, 0);
+    $('#massa-stats').textContent = `${linhas.length} ${linhas.length === 1 ? 'linha' : 'linhas'} · ${completas.length} completa${completas.length === 1 ? '' : 's'}${seguro ? ` · seguro ${brl(seguro)}` : ''}`;
   }
 
   // ---------- relatório: quanto cada responsável fez, origem com mais reingressos e resumo por turno ----------
@@ -920,7 +1006,7 @@
       const lote = ok.map(c => ({
         id: uid(), sku: c.sku, quantidade: Number(c.quantidade), origemReingresso: c.origemReingresso,
         skuReingresso: c.skuReingresso, responsavel: nome, turno, motivo: c.motivo, data: c.data || todayISO(),
-        semReingresso: c.motivo === 'saldo' && !!c.semReingresso
+        semReingresso: c.motivo === 'saldo' && !!c.semReingresso, ...snapshotSku(c.sku)
       }));
       const limpar = view.rascunhos.filter(r => ids.includes(r.id) || vazia(r));
       const ops = [
@@ -1018,6 +1104,7 @@
       if (f === 'quantidade') v = v === '' ? '' : (parseInt(v, 10) || 0);
       else if (f === 'sku' || f === 'skuReingresso') v = v.trim().toUpperCase();
       commit([{ t: 'set', c: 'rascunhos', id, patch: { [f]: v } }]);
+      if (f === 'sku' || f === 'quantidade') { atualizarDetalheLinha(inp.closest('tr')); updateMassaStats(); }
     });
     tb.addEventListener('change', e => {
       const chk = e.target.closest('[data-m="semReingresso"]');
@@ -1573,6 +1660,8 @@
 
   // ---------- início ----------
   setInterval(poll, POLL_MS);
+  carregarBaseSkus();
+  setInterval(carregarBaseSkus, BASE_SKU_MINUTOS * 60000);
   document.addEventListener('visibilitychange', () => { if (document.hidden) flushNow(); else poll(); });
   window.addEventListener('pagehide', flushNow);
   // se ainda há alterações não gravadas, avisa antes de fechar a página
