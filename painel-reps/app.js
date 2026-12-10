@@ -80,7 +80,7 @@
     var t = turnosCadastro()[id];
     var base = id === TURNO_BASE ? TIMES_BASE.slice() : [];
     // Times dos turnos: sem Dimensionamento, Pontos alinhados e Controle de Lost (o Calendário unificado fica com o turno).
-    var extras = t ? t.equipes.map(function(e){ return {key: e.key, nome: e.nome, areaFixa: {}, views: ["equipe","calendario","aniversarios"]}; }) : [];
+    var extras = t ? t.equipes.map(function(e){ return {key: e.key, nome: e.nome, areaFixa: {}, views: ["equipe"]}; }) : [];
     return base.concat(extras);
   }
   // O que a pessoa vê: administrador, todos os turnos; TL ou PS, o turno inteiro em que está cadastrada.
@@ -99,6 +99,9 @@
   // Põe os times do turno no lugar dos times ativos. "trocouTurno": o primeiro time do turno vira o ativo.
   function aplicarTurno(id, trocouTurno){
     turnoAtivo = id;
+    document.body.classList.toggle("fora-t1", id !== TURNO_BASE);
+    filtroTime = {calendario:"todos", aniversarios:"todos", dimensionamento:"todos"};
+    document.querySelectorAll(".filtro-time").forEach(function(el){ delete el.dataset.atual; });
     var eq = equipesDoTurno(id);
     TIMES.length = 0;
     eq.forEach(function(t){ TIMES.push(t); });
@@ -112,6 +115,7 @@
     formPadrao();
     buildTimeSel();
     renderAll();
+    mostrarDiagnosticoDoTurno();
   }
   function lerTurnoSalvo(){ try { return localStorage.getItem(TURNO_CHAVE) || ""; } catch(e){ return ""; } }
   function guardarTurnoSalvo(id){ try { localStorage.setItem(TURNO_CHAVE, id); } catch(e){} }
@@ -131,6 +135,9 @@
     if(!pessoa || pessoa.turnos.indexOf(id) < 0 || id === turnoAtivo) return;
     guardarTurnoSalvo(id);
     aplicarTurno(id, true);
+    chatConfigMostrar();
+    document.getElementById("formsStatus").textContent = "Aguardando leitura de " + id + "…";
+    formsAtualizarDaPlanilha(false);
     atualizarSeletorTurno();
     renderTurnosAdmin(false);
   }
@@ -149,7 +156,8 @@
     var s = null;
     try { s = JSON.parse(localStorage.getItem(LOGIN_CHAVE) || "null"); } catch(e){ s = null; }
     if(!s || typeof s !== "object" || !ldapValido(s.ldap) || !(s.ate > Date.now())) return null;
-    return {ldap: ldapNorm(s.ldap), ate: s.ate};
+    if ((window.PAINEL_ADMINS || []).map(ldapNorm).indexOf(ldapNorm(s.ldap)) >= 0 && s.adminValidado !== true) return null;
+    return {ldap: ldapNorm(s.ldap), ate: s.ate, adminValidado: s.adminValidado === true};
   }
   function gravarSessao(){ try { localStorage.setItem(LOGIN_CHAVE, JSON.stringify(sessao)); } catch(e){} }
   function apagarSessao(){ try { localStorage.removeItem(LOGIN_CHAVE); } catch(e){} }
@@ -172,11 +180,28 @@
     var ldap = ldapNorm(valor);
     if(!ldap){ mostrarLogin("Digite seu LDAP."); return; }
     if(!ldapValido(ldap)){ mostrarLogin("Digite só o LDAP, sem @ nem espaços."); return; }
-    sessao = {ldap: ldap, ate: Date.now() + LOGIN_MS};
+    var admin = (window.PAINEL_ADMINS || []).map(ldapNorm).indexOf(ldap) >= 0;
+    if(admin){
+      var campo = document.getElementById("loginSenha");
+      if(!campo.value){ mostrarLogin("Digite a senha de administrador."); campo.focus(); return; }
+      if(!window.crypto || !crypto.subtle){ mostrarLogin("Validação indisponível: abra o GRID em HTTPS."); return; }
+      var senha = campo.value; campo.value = "";
+      crypto.subtle.digest("SHA-256", new TextEncoder().encode(senha)).then(function(buf){
+        var hash = Array.prototype.map.call(new Uint8Array(buf), function(b){ return ("0"+b.toString(16)).slice(-2); }).join("");
+        if(hash !== "05eef46598af4e14fd7ee75bd4c2f6b7903acb0858b1b20eaa0efb02225f77d8"){ mostrarLogin("Senha incorreta."); campo.focus(); return; }
+        concluirEntrada(ldap, true);
+      }).catch(function(){ mostrarLogin("Não foi possível validar a senha."); });
+      return;
+    }
+    concluirEntrada(ldap, false);
+  }
+  function concluirEntrada(ldap, admin){
+    sessao = {ldap: ldap, ate: Date.now() + LOGIN_MS, adminValidado: admin};
     gravarSessao();
     document.getElementById("loginLdap").value = "";
     esconderLogin();
     reavaliarAcesso();
+    if(lido) formsLerTodos(true);
   }
   // Sair apaga a entrada e recarrega a página, para não sobrar na tela nada de quem saiu.
   function sairDoPainel(){
@@ -205,9 +230,9 @@
     esconderLogin();
     if(!lido){ bloquearPainel("Carregando o painel…"); return; }
     pessoa = acessoDe(sessao.ldap);
+    if(pessoa.admin && !sessao.adminValidado){ sessao = null; apagarSessao(); mostrarLogin("Entre novamente como administrador."); return; }
     document.body.classList.toggle("sem-admin", !pessoa.admin);
-    var painel = document.getElementById("turnosAdmin");
-    if(painel) painel.style.display = pessoa.admin ? "" : "none";
+    atualizarVisibilidadeTurnosAdmin();
     if(!pessoa.turnos.length){
       bloquearPainel("Você não está cadastrado como TL ou PS de nenhum turno. Fale com o administrador do painel.");
       atualizarSeletorTurno();
@@ -226,6 +251,30 @@
   }
 
   // ----- painel do administrador: pessoas (TL ou PS) de cada turno, equipes e criação de turno -----
+  var turnosAdminPreferencias = {};
+  function chaveVisibilidadeTurnos(){ return "painel-reps-admin-oculto:" + (sessao ? sessao.ldap : ""); }
+  function turnosAdminOculto(){
+    var chave = chaveVisibilidadeTurnos();
+    if(Object.prototype.hasOwnProperty.call(turnosAdminPreferencias, chave)) return turnosAdminPreferencias[chave];
+    try { return localStorage.getItem(chave) === "1"; } catch(e){ return false; }
+  }
+  function atualizarVisibilidadeTurnosAdmin(){
+    var painel = document.getElementById("turnosAdmin"), botao = document.getElementById("turnosAdminToggle");
+    var admin = ehAdmin(), oculto = admin && turnosAdminOculto();
+    if(painel) painel.style.display = admin && !oculto ? "" : "none";
+    if(botao){
+      botao.style.display = admin ? "" : "none";
+      botao.textContent = oculto ? "Mostrar turnos e responsáveis" : "Ocultar turnos e responsáveis";
+      botao.setAttribute("aria-expanded", String(admin && !oculto));
+    }
+  }
+  function alternarTurnosAdmin(){
+    if(!ehAdmin()) return;
+    var chave = chaveVisibilidadeTurnos(), oculto = !turnosAdminOculto();
+    turnosAdminPreferencias[chave] = oculto;
+    try { localStorage.setItem(chave, oculto ? "1" : "0"); } catch(e){}
+    atualizarVisibilidadeTurnosAdmin();
+  }
   function registroTurno(id){
     if(!root.turnos || typeof root.turnos !== "object") root.turnos = {};
     if(!root.turnos[id]) root.turnos[id] = {nome: id, pessoas: [], equipes: []};
@@ -399,9 +448,7 @@
     {key:"equipe", label:"Equipe"},
     {key:"dimensionamento", label:"Dimensionamento"},
     {key:"calendario", label:"Calendário"},
-    {key:"aniversarios", label:"Aniversários"},
-    {key:"pontos", label:"Pontos alinhados"},
-    {key:"lost", label:"Controle de Lost"}
+    {key:"aniversarios", label:"Aniversários"}
   ];
 
   var Cal = window.EscalaCal;
@@ -411,7 +458,7 @@
   var dimDate = null, dimFollow = true, dimFiltro = "todos", lastToday = null;
   var dimView = "cards", dimUndo = null, dimMsg = "";
   var dimArea = "todas"; // "todas" | "inventario" | "qualidade": quais áreas aparecem no Dimensionamento
-  var CATEGORIA_LABEL = {inventario:"Inventário", qualidade:"Qualidade", ps_operacoes:"PS Operações", ps_icqa:"PS ICQA", insumos:"Insumos"};
+  var CATEGORIA_LABEL = {inventario:"Inventário", qualidade:"Qualidade", ps_operacoes:"PS Operação", ps_icqa:"PS ICQA", insumos:"Insumo"};
   var CLASSE_LABEL = {rep:"Rep", ps:"PS"};
   var CLASSE_TAG = {rep:"tag-teal", ps:"tag-amber"};
   var ESCALAS = ["A","B","C","D"];
@@ -454,7 +501,7 @@
     });
   }
   function repClasse(r){ return r && r.classe==="ps" ? "ps" : "rep"; }
-  // Versão anterior gravava "PS Operações"/"PS ICQA" em `classe`; agora isso é a Área e `classe` é Rep/PS.
+  // Versão anterior gravava "PS Operação"/"PS ICQA" em `classe`; agora isso é a Área e `classe` é Rep/PS.
   function migrateReps(){
     (state.reps||[]).forEach(function(r){
       if(r.classe==="ps_operacoes" || r.classe==="ps_icqa"){ r.categoria = r.classe; r.classe = "ps"; }
@@ -464,11 +511,32 @@
     var p = String(nome||"?").trim().split(/\s+/);
     return ((p[0]||"?")[0] + (p.length>1 ? p[p.length-1][0] : "")).toUpperCase();
   }
+  // HV e uma regra derivada da admissao, nao uma permissao manual.
+  function acessoHVAutomatico(admissao, hoje){
+    if(!/^\d{4}-\d{2}-\d{2}$/.test(admissao || "")) return "nao";
+    var a = admissao.split("-").map(Number);
+    var origem = new Date(a[0], a[1]-1, a[2]);
+    if(origem.getFullYear()!==a[0] || origem.getMonth()!==a[1]-1 || origem.getDate()!==a[2]) return "nao";
+    var limite = new Date(a[0], a[1]+2, 1);
+    var ultimo = new Date(limite.getFullYear(), limite.getMonth()+1, 0).getDate();
+    var data = limite.getFullYear()+"-"+String(limite.getMonth()+1).padStart(2,"0")+"-"+String(Math.min(a[2],ultimo)).padStart(2,"0");
+    return (hoje || todayISO()) >= data ? "sim" : "nao";
+  }
+  function atualizarHVFormulario(){
+    document.getElementById("repAcessoHV").value = acessoHVAutomatico(document.getElementById("repAdmissao").value);
+  }
+  function atualizarHVRegistros(){
+    Object.keys(root.times || {}).forEach(function(k){
+      (root.times[k].reps || []).forEach(function(r){ r.acessoHV = acessoHVAutomatico(r.admissao); });
+    });
+  }
   function repFlags(r){
     var f = [];
-    if(r.acessoHV==="sim") f.push("Acesso ao HV");
-    if(r.terceiraContagem==="sim") f.push("3ª contagem");
-    if(r.maquina==="sim") f.push("Máquina");
+    if(acessoHVAutomatico(r.admissao)==="sim") f.push("Acesso ao HV");
+    if(repClasse(r)==="rep"){
+      if(r.terceiraContagem==="sim") f.push("3ª contagem");
+      if(r.maquina==="sim") f.push("Máquina");
+    }
     return f;
   }
   function repSkillNames(r){
@@ -609,7 +677,7 @@
   }
   // Áreas usadas para separar quem está presente (Área cadastrada do rep). Fora dessas vai em "Sem área".
   var AREAS_PRESENCA = ["inventario","qualidade","ps_operacoes","ps_icqa","insumos"];
-  var AREA_CURTA = {inventario:"Inv", qualidade:"Qual", ps_operacoes:"PS Op", ps_icqa:"PS ICQA", insumos:"Insumos", outra:"Outras"};
+  var AREA_CURTA = {inventario:"Inv", qualidade:"Qual", ps_operacoes:"PS Op", ps_icqa:"PS ICQA", insumos:"Insumo", outra:"Outras"};
   var AREA_MINI = {inventario:"Inv", qualidade:"Qual", ps_operacoes:"Op", ps_icqa:"ICQA", insumos:"Ins", outra:"Out"}; // rótulo dos blocos pequenos do calendário
   function areaDe(r){ return AREAS_PRESENCA.indexOf(r.categoria)>-1 ? r.categoria : "outra"; }
   function areaNome(k){ return k==="outra" ? "Sem área" : (CATEGORIA_LABEL[k]||k); }
@@ -953,6 +1021,7 @@
     if(!Array.isArray(state.folgas)) state.folgas = [];
     if(!state.teamName) state.teamName = timeDef().nome;
     // (a estrutura nova só é gravada na próxima ação do usuário, nunca ao abrir)
+    atualizarHVRegistros();
     migrateReps();
     migrateTasks();
     // as tarefas iniciais de cada time existem desde a leitura (a guia unificada mostra o Harley sem trocar de time)
@@ -962,8 +1031,9 @@
     ajustarAbas();
   }
   // ---------- backup / restauração (cópia fora do Grid) ----------
-  function backupTexto(){ return JSON.stringify(root, null, 1); }
+  function backupTexto(){ return ehAdmin() ? JSON.stringify(root, null, 1) : ""; }
   function backupAbrir(){
+    if(!ehAdmin()) return;
     document.getElementById("backupText").value = "";
     document.getElementById("backupMsg").textContent = "";
     document.getElementById("backupOverlay").style.display = "flex";
@@ -987,6 +1057,7 @@
     }catch(e){ backupMsg("Download bloqueado aqui. Use \"Gerar backup\" e copie o texto."); }
   }
   function backupRestaurar(){
+    if(!ehAdmin()) return;
     var dados;
     try{ dados = JSON.parse(document.getElementById("backupText").value); }catch(e){ backupMsg("Texto inválido: cole o JSON do backup."); return; }
     if(!dados || typeof dados!=="object" || !(dados.times || Array.isArray(dados.reps))){ backupMsg("Formato não reconhecido."); return; }
@@ -1124,7 +1195,7 @@
       equipe:{n:state.reps.length, tip:state.reps.length+" pessoa(s) cadastrada(s)"},
       dimensionamento:{n:state.tasks.length, warn:semCob>0, tip:state.tasks.length+" tarefa(s)"+(semCob ? " · "+semCob+" sem cobertura na data" : "")},
       calendario:{n:agend, warn:(pedidos.pendentes+pedidos.avisar)>0, tip:agend+" agendamento(s) em andamento ou futuros"+(pedidos.pendentes ? " · "+pedidos.pendentes+" pedido(s) aguardando aprovação" : "")+(pedidos.avisar ? " · "+pedidos.avisar+" pessoa(s) para avisar" : "")},
-      aniversarios:{n:anivNoMes(todayISO().slice(0,7)).itens.length, tip:"Aniversariantes do mês, dos dois times"},
+      aniversarios:{n:anivNoMes(todayISO().slice(0,7)).itens.length, tip:"Aniversariantes do mês, do turno"},
       pontos:{n:pend, warn:pend>0, tip:pend+" ponto(s) pendente(s)"},
       lost:{n:state.lost.length, tip:state.lost.length+" registro(s)"}
     };
@@ -1171,6 +1242,8 @@
     var t = todayISO();
     if(lastToday!==null && t!==lastToday){
       lastToday = t;
+      atualizarHVRegistros();
+      atualizarHVFormulario();
       if(dimFollow){ dimDate = t; folgasMes = t.slice(0,7); }
       renderAll();
     }
@@ -1248,7 +1321,7 @@
           areas.map(function(ar){ return linha('<span class="esc-dot" style="background:'+areaCor(ar.key)+'"></span>'+esc(areaNome(ar.key)), ar.total, ar.cad, areaCor(ar.key)); }).join("") +
         '</div>' +
         '<div class="tc-col"><div class="tc-col-title">Presentes por escala</div>' +
-          escKeys.map(function(k){ return linha(k ? '<span class="esc-dot" style="background:'+ESC_COR[k]+'"></span>Escala '+k : 'Sem escala', porEsc[k].pres, porEsc[k].cad, k ? ESC_COR[k] : 'var(--text-faint)'); }).join("") +
+          escKeys.map(function(k){ return linha(k ? '<span class="esc-dot" style="background:'+ESC_COR[k]+'"></span>'+escalaBotao(k, "Escala "+k) : 'Sem escala', porEsc[k].pres, porEsc[k].cad, k ? ESC_COR[k] : 'var(--text-faint)'); }).join("") +
         '</div>' +
       '</div>';
   }
@@ -1310,7 +1383,7 @@
       if(ge!==lastEsc){
         lastEsc = ge;
         var n = visiveis.filter(function(x){return (x.escala||"")===ge;}).length;
-        out += '<div class="grp-head">'+(ge?"Escala "+esc(ge):"Sem escala")+' <span class="grp-n">· '+n+' rep'+(n!==1?"s":"")+'</span></div>';
+        out += '<div class="grp-head">'+(ge?escalaBotao(ge, "Escala "+ge):"Sem escala")+' <span class="grp-n">· '+n+' rep'+(n!==1?"s":"")+'</span></div>';
       }
       out += repCardHTML(r);
     });
@@ -1338,7 +1411,7 @@
     var eff = effStatus(r, todayISO());
     var stCls = (eff==="ferias"||eff==="licenca"||eff==="folga"||eff==="treinamento") ? " st-"+eff : "";
     var afastado = (r.status==="ferias"||r.status==="licenca") ? periodoTexto(r) : "";
-    var rows = qrow("Escala", r.escala) +
+    var rows = (r.escala ? '<div class="sq-row"><span>Escala</span>'+escalaBotao(r.escala)+'</div>' : "") +
       qrow("Admissão", r.admissao ? fmtDate(r.admissao) : "", "num") +
       qrow("Tempo de casa", tempoCasaTexto(r, true)) +
       qrow(r.status==="licenca" ? "Licença" : "Férias", afastado, "num") +
@@ -1354,7 +1427,6 @@
       '<div class="card-tags">'+repTags(r)+'</div>' +
       (rows ? '<div class="sq-rows">'+rows+'</div>' : "") +
       (flags.length ? '<div class="sq-flags">'+flags.map(function(f){return '<span class="flag">✓ '+f+'</span>';}).join("")+'</div>' : "") +
-      (tarefas ? '<div class="sq-task-line" title="'+esc(skills.join(", "))+'"><span>Tarefas:</span> '+esc(tarefas)+'</div>' : "") +
       '<div class="sq-foot">' +
         '<button class="btn-ghost" data-act="ficha" data-id="'+r.id+'">Ver ficha</button>' +
         '<span class="row-actions">' +
@@ -1386,7 +1458,7 @@
     function row(label, val, cls){ return val ? '<div class="ficha-row"><span>'+label+'</span><b class="'+(cls||"")+'">'+esc(val)+'</b></div>' : ""; }
     function sec(title, inner){ return inner ? '<div class="ficha-sec"><div class="ficha-sec-title">'+title+'</div>'+inner+'</div>' : ""; }
     var effHoje = effStatus(r, todayISO());
-    var trabalho = row("Escala", r.escala) + row("Admissão", r.admissao ? fmtDate(r.admissao) : "", "num") +
+    var trabalho = (r.escala ? '<div class="ficha-row"><span>Escala</span>'+escalaBotao(r.escala)+'</div>' : "") + row("Admissão", r.admissao ? fmtDate(r.admissao) : "", "num") +
       row("Tempo de casa", tempoCasaTexto(r, false)) + row("Total de dias de casa", diasDeCasaTexto(r), "num") +
       row("Situação hoje", statusRotulo(r, todayISO())) +
       ((r.status==="ferias"||r.status==="licenca") ? row(r.status==="licenca"?"Licença":"Férias", periodoTexto(r)) : "");
@@ -1403,15 +1475,34 @@
       sec("Férias agendadas", feriasSec) +
       sec("Habilitações", flags.length ? '<div class="sq-flags">'+flags.map(function(f){return '<span class="flag">✓ '+f+'</span>';}).join("")+'</div>' : "") +
       sec("Dados pessoais e contato", contato) +
-      sec("Tarefas que sabe realizar", skills.length ? skills.map(function(n){return '<span class="chip">'+esc(n)+'</span>';}).join("") : "") +
       '<div class="ficha-foot"><button class="btn" data-act="close-ficha">Fechar</button></div>';
     document.getElementById("fichaOverlay").style.display = "flex";
+  }
+  function escalaBotao(e, label){
+    return ESCALAS.indexOf(e)<0 ? esc(e) : '<button type="button" class="escala-link" data-act="escala-mes" data-escala="'+esc(e)+'" title="Ver calendário mensal da escala">'+esc(label||e)+'</button>';
+  }
+  function abrirEscalaMes(e){
+    if(ESCALAS.indexOf(e)<0) return;
+    var ym = folgasMes || todayISO().slice(0,7), first = new Date(ym+'-01T00:00:00Z').getUTCDay(), cells = [];
+    for(var j=0;j<first;j++) cells.push('<div></div>');
+    for(var d=1;d<=diasDoMes(ym);d++){
+      var iso=ym+'-'+String(d).padStart(2,'0'), on=escalaTrabalha(e,iso);
+      cells.push('<div class="escala-dia '+(on?'trabalho':'folga')+'"><b>'+d+'</b><small>'+(on?'Trabalho':'Folga')+'</small></div>');
+    }
+    document.getElementById('fichaBox').innerHTML='<div class="escala-modal-head"><strong>Escala '+esc(e)+' · '+esc(mesLabel(ym))+'</strong><button class="btn" data-act="close-ficha">Fechar</button></div><p>Calendário base da escala (sem trocas ou folgas individuais).</p><div class="escala-mes-grid">'+['Dom','Seg','Ter','Qua','Qui','Sex','Sáb'].map(function(x){return '<b>'+x+'</b>';}).join('')+cells.join('')+'</div>';
+    document.getElementById('fichaOverlay').style.display='flex';
   }
   function closeFicha(){ document.getElementById("fichaOverlay").style.display = "none"; }
 
   function updateSkillsVisibility(){
-    var ps = document.getElementById("repClasse").value==="ps" || /^ps_/.test(document.getElementById("repCategoria").value);
-    document.getElementById("repSkillsField").style.display = ps ? "none" : "";
+    var ps = document.getElementById("repClasse").value==="ps";
+    ["repTerceiraContagem","repMaquina"].forEach(function(id){ document.getElementById(id).closest(".field").style.display = ps ? "none" : ""; });
+    var area = document.getElementById("repCategoria");
+    var previous = area.value;
+    var allowed = ps ? ["ps_operacoes", "ps_icqa"] : ["inventario", "qualidade", "insumos"];
+    area.innerHTML = allowed.map(function(k){return '<option value="'+k+'">'+CATEGORIA_LABEL[k]+'</option>';}).join("");
+    area.value = allowed.indexOf(previous)>=0 ? previous : allowed[0];
+    document.getElementById("repSkillsField").style.display = "none";
   }
   function updatePeriodUI(){
     var st = document.getElementById("repStatus").value;
@@ -1433,9 +1524,10 @@
     document.getElementById("repEscala").value = rep.escala||"";
     document.getElementById("repClasse").value = repClasse(rep);
     document.getElementById("repAdmissao").value = rep.admissao||"";
-    document.getElementById("repAcessoHV").value = rep.acessoHV||"nao";
+    atualizarHVFormulario();
     document.getElementById("repTerceiraContagem").value = rep.terceiraContagem||"nao";
     document.getElementById("repMaquina").value = rep.maquina||"nao";
+    updateSkillsVisibility();
     document.getElementById("repCategoria").value = rep.categoria||"inventario";
     document.getElementById("repStatus").value = rep.status || "ativo";
     document.getElementById("repAfastInicio").value = rep.afastInicio || "";
@@ -1462,9 +1554,10 @@
     document.getElementById("repEscala").value = "A";
     document.getElementById("repClasse").value = "rep";
     document.getElementById("repAdmissao").value = "";
-    document.getElementById("repAcessoHV").value = "nao";
+    atualizarHVFormulario();
     document.getElementById("repTerceiraContagem").value = "nao";
     document.getElementById("repMaquina").value = "nao";
+    updateSkillsVisibility();
     document.getElementById("repCategoria").value = "inventario";
     document.getElementById("repStatus").value = "ativo";
     document.getElementById("repAfastInicio").value = "";
@@ -1486,14 +1579,13 @@
   function saveRep(){
     var nome = document.getElementById("repNome").value.trim();
     if(!nome){ document.getElementById("repNome").focus(); return; }
+    updateSkillsVisibility();
     var data = {
       nome: nome,
       escala: document.getElementById("repEscala").value,
       classe: document.getElementById("repClasse").value,
       admissao: document.getElementById("repAdmissao").value,
-      acessoHV: document.getElementById("repAcessoHV").value,
-      terceiraContagem: document.getElementById("repTerceiraContagem").value,
-      maquina: document.getElementById("repMaquina").value,
+      acessoHV: acessoHVAutomatico(document.getElementById("repAdmissao").value),
       categoria: document.getElementById("repCategoria").value,
       status: document.getElementById("repStatus").value,
       afastInicio: "",
@@ -1508,6 +1600,10 @@
       telefone: document.getElementById("repTelefone").value.trim(),
       skills: (document.getElementById("repClasse").value==="ps" || /^ps_/.test(document.getElementById("repCategoria").value)) ? [] : getCheckedRepSkills()
     };
+    if(data.classe==="rep"){
+      data.terceiraContagem = document.getElementById("repTerceiraContagem").value;
+      data.maquina = document.getElementById("repMaquina").value;
+    }
     if(data.status==="ferias" || data.status==="licenca"){
       var ini = document.getElementById("repAfastInicio").value;
       var dias = Number(document.getElementById("repAfastDias").value)||0;
@@ -1594,7 +1690,7 @@
     ESCALAS.forEach(function(e){
       var membros = state.reps.filter(function(r){return r.escala===e;});
       var disp = membros.filter(function(r){return effStatus(r, dimDate)==="ativo";}).length;
-      html += '<tr><td class="lbl"><span class="esc-dot" style="background:'+ESC_COR[e]+'"></span>Escala '+e+
+      html += '<tr><td class="lbl"><span class="esc-dot" style="background:'+ESC_COR[e]+'"></span>'+escalaBotao(e, "Escala "+e)+
         ' <span class="hint">('+disp+'/'+membros.length+')</span></td>' + dias.map(function(d){
         var on = escalaTrabalha(e, d);
         return '<td class="d '+(on?'on':'off')+(d===dimDate?' sel':'')+'" data-act="dim-dia" data-iso="'+d+'">'+(on?'Trabalha':'Folga')+'</td>';
@@ -1924,7 +2020,7 @@
     empty.style.display = "none";
     grid.style.display = dimView==="cards" ? "" : "none";
     matriz.style.display = dimView==="matriz" ? "block" : "none";
-    var blocos = '<div class="hint dim-so-leitura">Visão dos dois times, só para ver. Para marcar responsáveis, escolha um time no filtro acima.</div>' +
+    var blocos = '<div class="hint dim-so-leitura">Visão do turno, só para ver. Para marcar responsáveis, escolha um time no filtro acima.</div>' +
       TIMES.map(function(t){ return comTime(t.key, function(){ return dimTimeHTML(t); }); }).join("");
     grid.innerHTML = dimView==="cards" ? blocos : "";
     matriz.innerHTML = dimView==="matriz" ? blocos : "";
@@ -3019,26 +3115,19 @@
     renderAll();
     toast("Pessoa avisada");
   }
-  // "Insumos" é opção só do Time Harley: a lista de Área do formulário acompanha o time ativo.
+  // Áreas disponíveis por classificação, independentemente do time.
   function sincronizarAreasRep(){
-    var sel = document.getElementById("repCategoria");
-    if(!sel) return;
-    var tem = !!sel.querySelector('option[value="insumos"]'), deve = timeAtual==="harley";
-    if(deve && !tem) sel.insertAdjacentHTML("beforeend", '<option value="insumos">'+CATEGORIA_LABEL.insumos+'</option>');
-    if(!deve && tem){
-      if(sel.value==="insumos") sel.value = "inventario";
-      sel.querySelector('option[value="insumos"]').remove();
-    }
+    updateSkillsVisibility();
   }
 
   // ----- Respostas do forms, lidas sozinhas da planilha pelo Grid -----
   // Cada resposta vira um pedido pendente. A coluna de cada campo sai do nome do cabeçalho.
   // Sem coluna de time, o time sai do nome (só vale quando bate com um único rep) ou do nome do time no líder.
-  var formsLendo = false;
+  var formsLendo = false, formsDiagnostico = {}, formsFila = [];
   // Ordem = ordem na tela. Formulário de banco de horas: Nome, Data, Saldo de horas, Escala e Líder.
   var FORMS_CAMPOS = [
-    {k:"carimbo", rotulo:"Carimbo (data e hora da resposta)", pistas:["carimbo"]},
-    {k:"nome", rotulo:"Nome", pistas:["nome", "colaborador", "pessoa"]},
+    {k:"carimbo", rotulo:"Carimbo (data e hora da resposta)", pistas:["carimbo", "timestamp", "data/hora", "data e hora"]},
+    {k:"nome", rotulo:"Nome", pistas:["nome", "colaborador", "pessoa", "ldap", "rep"]},
     {k:"data", rotulo:"Data", pistas:["inicio", "inicial", "data"]},
     {k:"saldo", rotulo:"Saldo de horas", pistas:["saldo"]},
     {k:"escala", rotulo:"Escala", pistas:["escala"]},
@@ -3074,19 +3163,26 @@
     if(s.indexOf("treina") > -1) return "treinamento";
     return "";
   }
-  function timeDoForms(txt){
+  function timeDoForms(txt, turno, times){
+    turno = turno || turnoAtivo; times = times || TIMES;
     var s = normNome(txt);
-    return s.indexOf("harley") > -1 ? "harley" : (s.indexOf("vinicius") > -1 ? "vinicius" : "");
+    if(turno === TURNO_BASE) return s.indexOf("harley") > -1 ? "harley" : (s.indexOf("vinicius") > -1 ? "vinicius" : "");
+    if(!s) return "";
+    var clean = function(x){return normNome(x).replace(/^(time|equipe|tl|ps|lider|gestor)\s+/, "").trim();};
+    var q = clean(s), matches = times.filter(function(t){return q === clean(t.nome) || q === clean(t.key);});
+    if(!matches.length) matches = times.filter(function(t){var n = clean(t.nome); return n.length >= 3 && (" "+q+" ").indexOf(" "+n+" ") >= 0;});
+    return matches.length === 1 ? matches[0].key : "";
   }
-  function timeDoNomeForms(nome){
-    var achados = TIMES_BASE.filter(function(t){ return repDoNomePedido(t.key, nome) !== ""; }); // as respostas do forms são do T1
+  function timeDoNomeForms(nome, times){
+    var achados = (times || TIMES).filter(function(t){ return repDoNomePedido(t.key, nome) !== ""; }); // as respostas do forms são do T1
     return achados.length === 1 ? achados[0].key : "";
   }
   // Importa as respostas lidas como pedidos pendentes. "prefixo" (opcional) abre a mensagem, ex.: de onde vieram as linhas.
   // Antes de criar pedidos, pega o estado mais novo do Grid (como o polling faz a cada 5 s).
   function sincronizarEstado(){
+    if(saveTimer || gravando) return Promise.resolve();
     return window.GRID.state.get().then(function(res){
-      if(res.updated_at !== lastUpdatedAt && leituraValida(res)){ aplicarLeitura(res); renderAll(); }
+      if(!saveTimer && !gravando && res.updated_at !== lastUpdatedAt && leituraValida(res)){ aplicarLeitura(res); renderAll(); }
     }).catch(function(){});
   }
   // Aviso no Chat: o link do webhook do espaço é colado no Painel e fica só neste navegador (localStorage).
@@ -3094,14 +3190,14 @@
   var CHAT_CHAVE = "painel-reps-chat-webhook", CHAT_LINK = "https://grid.adminml.com/d/01M32FJN749JESZP7A0YTSZKRT/view";
   // Menção por time: ID do líder no Chat (Vinicius e Harley).
   var CHAT_MENCOES = {vinicius: "users/115181501054816205248", harley: "users/110599869128578133441"};
-  var chatWebhookMemoria = null, chatEnviando = false;
+  var chatWebhookMemoria = {}, chatEnviando = false;
   function chatWebhookLer(){
-    if(chatWebhookMemoria !== null) return chatWebhookMemoria;
-    try { return localStorage.getItem(CHAT_CHAVE) || ""; } catch(e){ return ""; }
+    if(chatWebhookMemoria[turnoAtivo] !== undefined) return chatWebhookMemoria[turnoAtivo];
+    try { return localStorage.getItem(CHAT_CHAVE + (turnoAtivo === TURNO_BASE ? "" : ":"+turnoAtivo)) || ""; } catch(e){ return ""; }
   }
   function chatWebhookGuardar(valor){
-    chatWebhookMemoria = valor;
-    try { localStorage.setItem(CHAT_CHAVE, valor); return true; } catch(e){ return false; }
+    chatWebhookMemoria[turnoAtivo] = valor;
+    try { localStorage.setItem(CHAT_CHAVE + (turnoAtivo === TURNO_BASE ? "" : ":"+turnoAtivo), valor); return true; } catch(e){ return false; }
   }
   function chatConfigMostrar(){
     var campo = document.getElementById("chatWebhook"), st = document.getElementById("chatStatus");
@@ -3111,6 +3207,7 @@
     st.textContent = tem ? "Avisos no Chat ligados neste navegador." : "Avisos no Chat desligados: cole o webhook e clique em Salvar.";
   }
   function chatConfigSalvar(){
+    if(!formsPermitido()) return;
     var campo = document.getElementById("chatWebhook"), st = document.getElementById("chatStatus");
     var valor = campo ? campo.value.trim() : "";
     if(!valor){ if(st) st.textContent = "Cole o link do webhook antes de salvar."; return; }
@@ -3129,20 +3226,22 @@
   // Pedidos do forms ainda sem aviso (avisoChat === false). Pedidos antigos, sem o campo, não são avisados.
   function avisosPendentes(){
     var lista = [];
-    TIMES_BASE.forEach(function(t){ pedidosDoTime(t.key).forEach(function(p){ if(p.origem === "forms" && p.avisoChat === false && p.status === "pendente") lista.push({key:t.key, p:p}); }); });
+    TIMES.forEach(function(t){ pedidosDoTime(t.key).forEach(function(p){ if(p.origem === "forms" && p.avisoChat === false && p.status === "pendente") lista.push({key:t.key, p:p}); }); });
     return lista;
   }
   // Manda o aviso de cada solicitação pendente, uma vez. Se falhar, o pedido segue pendente e o próximo ciclo tenta de novo.
   function avisarChatPendentes(){
+    if(!formsPermitido()) return;
     var webhook = chatWebhookLer();
     if(!webhook || chatEnviando) return;
-    var fila = avisosPendentes();
+    var turnoChat = turnoAtivo, fila = avisosPendentes();
     if(!fila.length) return;
     chatEnviando = true;
     var mudou = false;
     fila.reduce(function(antes, item){
       return antes.then(function(){
-        return fetch(webhook, {method: "POST", headers: {"Content-Type": "application/json; charset=UTF-8"}, body: JSON.stringify({text: textoAvisoChat(item.p, CHAT_MENCOES[item.key] || "")})})
+        if(!formsPermitido(turnoChat)) return;
+        return fetch(webhook, {method: "POST", headers: {"Content-Type": "application/json; charset=UTF-8"}, body: JSON.stringify({text: textoAvisoChat(item.p, turnoChat === TURNO_BASE ? (CHAT_MENCOES[item.key] || "") : "")})})
           .then(function(r){ if(!r.ok) throw new Error("HTTP " + r.status); item.p.avisoChat = true; mudou = true; })
           .catch(function(e){ console.warn("Aviso no Chat não enviado:", e); });
       });
@@ -3165,10 +3264,54 @@
     });
     return col;
   }
-  function formsImportar(linhas, col, prefixo, silencioso){
+  function formsPermitido(turno){ return !!(lido && sessao && sessao.ate > Date.now() && pessoa && pessoa.turnos.indexOf(turno || turnoAtivo) >= 0); }
+  var FORMS_TURNOS_PADRAO = {
+    t2: {sheetId:"1p2VMmFtrTNnNrZ1QWDrWS0DYuV-8SZI5h_I90KB-NYk", sheetGid:1858060994},
+    t3: {sheetId:"1FNXAqmMfC7aFQQzeLb1XQg349jXlOJAXGXeDFXgsmaY", sheetGid:1000328091}
+  };
+  function formsConfig(id){
+    var base = FORMS_TURNOS_PADRAO[String(id).trim().toLowerCase().replace(/^turno\s*/, "").replace(/\s+/g, "")] || {}, saved = (root.formsPorTurno || {})[id] || {};
+    var cfg = Object.assign({}, base, saved);
+    if(!cfg.sheetId && base.sheetId){ cfg.sheetId = base.sheetId; cfg.sheetGid = base.sheetGid; }
+    return cfg;
+  }
+  var formsConfigRenderKey = "";
+  function renderFormsTurno(){
+    var c = formsConfig(turnoAtivo), key = JSON.stringify([turnoAtivo,c]);
+    if(key === formsConfigRenderKey) return;
+    formsConfigRenderKey = key;
+    document.getElementById("formsTurnoConfig").hidden = true;
+    document.getElementById("formsTurnoToggle").setAttribute("aria-expanded", "false");
+    document.getElementById("formsTurnoLink").value = c.link || "";
+    document.getElementById("formsSheetConfig").hidden = turnoAtivo === TURNO_BASE || !ehAdmin();
+    document.getElementById("formsSheetId").value = c.sheetId || "";
+    document.getElementById("formsSheetTab").value = c.sheetTab || "";
+    var a = document.getElementById("formsTurnoOpen"); a.hidden = !c.link; if(c.link) a.href = c.link; else a.removeAttribute("href");
+    document.getElementById("formsTurnoMsg").textContent = "";
+  }
+  function salvarFormsTurno(){
+    if(!lido || !sessao || sessao.ate <= Date.now() || !pessoa || pessoa.turnos.indexOf(turnoAtivo) < 0) return;
+    var link = document.getElementById("formsTurnoLink").value.trim(), msg = document.getElementById("formsTurnoMsg");
+    if(link && !/^https:\/\/(forms\.gle\/|docs\.google\.com\/forms\/)/i.test(link)){ msg.textContent = "Informe um link válido do Google Forms."; return; }
+    if(!root.formsPorTurno) root.formsPorTurno = {};
+    root.formsPorTurno[turnoAtivo] = Object.assign({}, formsConfig(turnoAtivo), {link:link}); formsConfigRenderKey = ""; renderFormsTurno(); scheduleSave(); document.getElementById("formsTurnoConfig").hidden = false; document.getElementById("formsTurnoToggle").setAttribute("aria-expanded", "true"); msg.textContent = "Configuração registrada; aguarde a confirmação de salvamento do Grid.";
+  }
+  function salvarFormsSheet(){
+    if(!formsPermitido() || !ehAdmin() || turnoAtivo === TURNO_BASE) return;
+    var raw = document.getElementById("formsSheetId").value.trim(), m = raw.match(/\/spreadsheets\/d\/([\w-]+)/), id = m ? m[1] : raw;
+    var msg = document.getElementById("formsSheetMsg");
+    if(!/^[\w-]{20,}$/.test(id) || id === FORMS_PLANILHA_ID || Object.keys(root.formsPorTurno || {}).some(function(k){return k !== turnoAtivo && formsConfig(k).sheetId === id;})){ msg.textContent = "Informe uma planilha de respostas exclusiva deste turno (não o Forms)."; return; }
+    if(!root.formsPorTurno) root.formsPorTurno = {};
+    root.formsPorTurno[turnoAtivo] = Object.assign({}, formsConfig(turnoAtivo), {sheetId:id, sheetGid:raw.match(/[?#&]gid=(\d+)/) ? Number(raw.match(/[?#&]gid=(\d+)/)[1]) : (id === formsConfig(turnoAtivo).sheetId ? formsConfig(turnoAtivo).sheetGid : null), sheetTab:document.getElementById("formsSheetTab").value.trim()});
+    scheduleSave(); msg.textContent = "Configuração registrada. Aguarde o salvamento e a próxima leitura.";
+  }
+  function formsImportar(linhas, col, prefixo, silencioso, turno){
+    turno = turno || turnoAtivo;
+    if(!formsPodeLer()) return;
+    var times = equipesDoTurno(turno);
     var status = document.getElementById("formsStatus");
     var jaTem = {};
-    TIMES_BASE.forEach(function(t){ pedidosDoTime(t.key).forEach(function(p){ if(p.chave) jaTem[p.chave] = true; }); }); // checagem de repetidos olha o T1 em qualquer turno
+    times.forEach(function(t){ pedidosDoTime(t.key).forEach(function(p){ if(p.chave) jaTem[p.chave] = true; }); }); // checagem de repetidos olha o T1 em qualquer turno
     var res = {criados:0, repetidos:0, semTime:[], tipo:[], semData:[]};
     linhas.forEach(function(linha, n){
       var v = function(k){ return col[k] >= 0 ? String(linha[col[k]] || "").trim() : ""; };
@@ -3183,7 +3326,8 @@
       if(!completo){ res.semData.push(quem); return; }
       // time: coluna Time, depois o nome no cadastro (um único rep), depois o nome do time no líder (ex.: Time Vinicius)
       // sem time na coluna, no cadastro nem no líder: a linha fica de fora e aparece na mensagem
-      var key = timeDoForms(v("time")) || timeDoNomeForms(nome) || timeDoForms(v("lider"));
+      var key = timeDoForms(v("time"), turno, times) || timeDoNomeForms(nome, times) || timeDoForms(v("lider"), turno, times);
+      if(!key && turno !== TURNO_BASE && times.length === 1 && !v("time") && !v("lider")) key = times[0].key;
       if(!key){ res.semTime.push(quem); return; }
       var recebido = v("carimbo");
       var chave = [recebido, normNome(nome), tipo, dados.data, dados.dataFim, dados.dataFolga, dados.dataTrabalho, dados.dias].join("|");
@@ -3195,17 +3339,17 @@
       res.criados++;
     });
     // leitura automática sem nada novo: não grava, não redesenha e não troca a mensagem da caixa
-    if(silencioso && !res.criados) return;
-    scheduleSave();
-    renderAll();
+    
+    if(res.criados){ scheduleSave(); renderAll(); }
     var partes = (prefixo ? [prefixo] : []).concat(["Importados: " + res.criados]);
     if(!(col.tipo >= 0)) partes.push("sem coluna de tipo: entram como banco de horas");
     if(res.repetidos) partes.push("já estavam na lista: " + res.repetidos);
     if(res.semTime.length) partes.push("sem time (o nome não está no cadastro e o Líder não traz o nome do time): " + res.semTime.join(", "));
     if(res.tipo.length) partes.push("tipo não reconhecido: " + res.tipo.join(", "));
     if(res.semData.length) partes.push("faltam datas: " + res.semData.join(", "));
-    status.textContent = partes.join(" · ");
-    toast("Importados " + res.criados + " pedido(s)");
+    formsDiagnostico[turno] = partes.join(" · ");
+    if(turno === turnoAtivo) status.textContent = formsDiagnostico[turno];
+    if(!silencioso || res.criados) toast("Importados " + res.criados + " pedido(s)");
   }
 
   // ----- Planilha de respostas do forms, lida pelo Grid (Grid.sheets) -----
@@ -3233,23 +3377,34 @@
   }
   // Lê a aba de respostas pelo Grid, mostra as colunas e já importa os pedidos (os que já estão na lista não se repetem).
   // "silencioso": leitura automática. Sem Grid ela não faz nada, e uma leitura por vez basta.
-  function formsAtualizarDaPlanilha(silencioso){
+  function formsAtualizarDaPlanilha(silencioso, turnoLeitura){
+    turnoLeitura = turnoLeitura || turnoAtivo;
+    if(!formsPodeLer()) return;
     var status = document.getElementById("formsStatus");
     if(!window.Grid || !Grid.sheets){
       if(!silencioso) status.textContent = "Abra o Painel pelo Grid para ler a planilha do forms. Por aqui, use o CSV.";
       return;
     }
-    if(silencioso && formsLendo) return; // a leitura anterior ainda não terminou
+    if(formsLendo){ if(!formsFila.some(function(x){return x.turno === turnoLeitura;})) formsFila.push({turno:turnoLeitura, silencioso:silencioso}); return; }
+    var cfg = formsConfig(turnoLeitura), planilha = turnoLeitura === TURNO_BASE ? FORMS_PLANILHA_ID : cfg.sheetId;
+    if(turnoLeitura !== TURNO_BASE && (planilha === FORMS_PLANILHA_ID || Object.keys(FORMS_TURNOS_PADRAO).some(function(k){return k !== String(turnoLeitura).toLowerCase() && FORMS_TURNOS_PADRAO[k].sheetId === planilha;}))) { if(turnoAtivo === turnoLeitura) status.textContent = "Planilha pertence a outro turno. Corrija a configuração."; return; }
+    if(!planilha){ status.textContent = "Planilha de respostas ainda não configurada para este turno."; return; }
+    function leituraAtual(){ return formsPodeLer() && (turnoLeitura === TURNO_BASE || formsConfig(turnoLeitura).sheetId === planilha); }
     formsLendo = true;
-    if(!silencioso) status.textContent = "Lendo a planilha do forms...";
+    if(!silencioso && turnoAtivo === turnoLeitura) status.textContent = "Lendo a planilha do forms...";
     var aba = "";
-    Promise.resolve().then(function(){ return Grid.sheets.info(FORMS_PLANILHA_ID); }).then(function(info){
+    Promise.resolve().then(function(){ return Grid.sheets.info(planilha); }).then(function(info){
       var abas = gridCampo(info, "sheets") || [];
-      var escolhida = abas.filter(function(a){ return /respost/i.test(a.title || ""); })[0] || abas[0];
-      if(!escolhida) throw new Error("a planilha não tem abas");
+      abas = abas.map(function(a){ return a.properties || a; });
+      var escolhida = turnoLeitura === TURNO_BASE ? abas.filter(function(a){return /respost/i.test(a.title || "");})[0] || abas[0] :
+        (cfg.sheetTab && abas.filter(function(a){return a.title === cfg.sheetTab;})[0]) ||
+        (cfg.sheetGid != null && abas.filter(function(a){return String(a.sheetId != null ? a.sheetId : a.id) === String(cfg.sheetGid);})[0]) ||
+        (abas.filter(function(a){return /respost|response/i.test(a.title || "");}).length === 1 ? abas.filter(function(a){return /respost|response/i.test(a.title || "");})[0] : null) || (abas.length === 1 ? abas[0] : null);
+      if(!escolhida || !escolhida.title) throw new Error("aba de respostas não localizada. Abas disponíveis: " + abas.map(function(a){return a.title;}).join(", "));
       aba = escolhida.title;
-      return Grid.sheets.get(FORMS_PLANILHA_ID, aba + "!A1:Z5000");
+      return Promise.resolve().then(function(){return Grid.sheets.get(planilha, aba + "!A1:Z5000");}).catch(function(e){return Grid.sheets.get(planilha, "'" + aba.replace(/'/g,"''") + "'!A1:Z5000");});
     }).then(function(dados){
+      if(!leituraAtual()) return;
       // a leitura voltou: se a caixa dizia que a atualização automática parou, ela volta ao normal
       if(silencioso && status.textContent.indexOf("Atualização automática parada") === 0) status.textContent = "";
       var linhas = (gridCampo(dados, "values") || []).filter(function(l){ return Array.isArray(l) && l.some(function(c){ return String(c == null ? "" : c).trim() !== ""; }); });
@@ -3263,21 +3418,51 @@
       var cab = linhas[0].map(function(h){ return String(h == null ? "" : h).trim(); });
       // antes de criar pedidos, pega o estado mais novo do Grid: duas janelas abertas não criam o mesmo pedido nem o mesmo aviso
       return sincronizarEstado().then(function(){
-        formsImportar(linhas.slice(1), formsColunas(cab), silencioso ? "Atualização automática · " + lidas : lidas, silencioso);
+        if(!leituraAtual()) return;
+        var col = formsColunas(cab);
+        if(turnoLeitura !== TURNO_BASE){
+          var findCol = function(re){return cab.findIndex(function(h){return re.test(normNome(h));});};
+          var exatos = {nome:"nome", data:"data", saldo:"saldo de horas", escala:"escala", lider:"lider", carimbo:"carimbo de data/hora"};
+          Object.keys(exatos).forEach(function(k){ var i = cab.findIndex(function(h){return normNome(h) === exatos[k];}); if(i >= 0) col[k] = i; });
+          var dt = findCol(/data.*(folga|banco)|dia.*folga|data.*solicit|dia.*banco/);
+          if(dt >= 0 && col.dataTrabalho < 0){col.data = dt; col.dataFolga = -1;}
+          if(col.tipo >= 0 && !linhas.slice(1).some(function(l){return tipoDoForms(l[col.tipo]);})) col.tipo = -1;
+          if(col.nome < 0 || (col.data < 0 && col.dataFolga < 0)) throw new Error("Cabeçalhos não reconhecidos: " + cab.join(" | "));
+        }
+        formsImportar(linhas.slice(1), col, silencioso ? "Atualização automática · " + lidas : lidas, silencioso, turnoLeitura);
         avisarChatPendentes();
       });
     }).catch(function(e){
+      if(!leituraAtual()) return;
       var msg = "Não consegui ler a planilha pelo Grid: " + erroGrid(e) + ". Confira se o Google do dono está conectado e se a planilha está vinculada a este documento.";
-      status.textContent = silencioso ? "Atualização automática parada. " + msg : msg;
-    }).then(function(){ formsLendo = false; });
+      formsDiagnostico[turnoLeitura] = msg; if(turnoAtivo === turnoLeitura) status.textContent = msg;
+    }).then(function(){ formsLendo = false; var next = formsFila.shift(); if(next) setTimeout(function(){formsAtualizarDaPlanilha(next.silencioso, next.turno);}, 1000); });
   }
   // Planilha ao vivo: com o Painel aberto no Grid, lê a aba a cada minuto e importa só o que é novo.
   var FORMS_AUTO_MS = 60000, formsAutoTimer = null;
+  // Quem lê: qualquer Painel aberto e logado lê as planilhas de todos os turnos com forms, qualquer que seja o turno
+  // na tela. O que cada pessoa VÊ continua separado por turno; a leitura só grava pedidos no estado do Grid.
+  function formsPodeLer(){ return !!(lido && sessao && sessao.ate > Date.now()); }
+  function formsTurnosParaLer(){
+    var ids = [TURNO_BASE];
+    Object.keys(turnosCadastro()).forEach(function(id){ if(id !== TURNO_BASE && formsConfig(id).sheetId && equipesDoTurno(id).length) ids.push(id); });
+    return ids;
+  }
+  function formsLerTodos(silencioso){
+    if(!formsPodeLer()) return;
+    formsTurnosParaLer().forEach(function(t){ formsAtualizarDaPlanilha(silencioso, t); });
+  }
+  // Ao abrir um turno, a linha de status mostra a última leitura dele (a leitura já aconteceu em segundo plano).
+  function mostrarDiagnosticoDoTurno(){
+    var status = document.getElementById("formsStatus");
+    if(status && formsDiagnostico[turnoAtivo]) status.textContent = formsDiagnostico[turnoAtivo];
+  }
   function startFormsAuto(){
     if(formsAutoTimer) return;
     chatConfigMostrar();
-    formsAtualizarDaPlanilha(true);
-    formsAutoTimer = setInterval(function(){ formsAtualizarDaPlanilha(true); }, FORMS_AUTO_MS);
+    function ciclo(){ formsLerTodos(true); }
+    ciclo();
+    formsAutoTimer = setInterval(ciclo, FORMS_AUTO_MS);
   }
   // Pedidos e Agendamentos podem ser ocultados: o cabeçalho fica, com o botão para mostrar de novo.
   var secOcultas = {};
@@ -3407,6 +3592,7 @@
   document.getElementById("anivMesInput").addEventListener("change", function(e){ setAnivMes(e.target.value); });
 
   function renderAll(){
+    renderFormsTurno();
     renderFiltrosTime();
     aplicarTituloCalendario();
     renderEquipe();
@@ -3518,12 +3704,14 @@
       return;
     }
     var act = btn.dataset.act, id = btn.dataset.id;
+    if(document.body.classList.contains("gate-bloqueado") && act !== "sair") return;
     if(act==="dim-dia"){
       setDimDate(btn.dataset.iso);
       return;
     }
     if(handleDimAct(act, btn)) return;
-    if(act==="ficha"){ openFicha(id); }
+    if(act==="escala-mes"){ abrirEscalaMes(btn.dataset.escala); }
+    else if(act==="ficha"){ openFicha(id); }
     else if(act==="close-ficha"){ closeFicha(); }
     else if(act==="edit-rep"){ startRepEdit(state.reps.find(function(r){return r.id===id;})); }
     else if(act==="del-rep"){ pendingDelete(btn, deleteRep, id); }
@@ -3555,6 +3743,7 @@
     else if(act==="turno-lista-inicial"){ pendingAction(btn, function(){ turnoListaInicial(btn.dataset.turno); }); } // dois cliques: substitui as pessoas do T1
     else if(act==="turno-equipe-add"){ turnoAdicionarEquipe(btn.dataset.turno, btn.closest(".turno-card")); }
     else if(act==="turno-equipe-remover"){ turnoRemoverEquipe(btn.dataset.turno, btn.dataset.key); }
+    else if(act==="turnos-admin-toggle"){ alternarTurnosAdmin(); }
     else if(act==="turno-criar"){ turnoCriar(); }
     else if(act==="sair"){ sairDoPainel(); }
     else if(act==="sec-toggle"){ secToggle(btn.dataset.sec); }
@@ -3691,10 +3880,22 @@
   buildNav();
   buildTimeSel();
   showView(VIEWS[0].key);
+  document.getElementById("repAdmissao").addEventListener("input", atualizarHVFormulario);
+  document.getElementById("repAdmissao").addEventListener("change", atualizarHVFormulario);
   resetRepForm();
   resetTaskForm();
   resetPontoForm();
   resetLostForm();
+  document.getElementById("formsTurnoToggle").addEventListener("click", function(){
+    var panel = document.getElementById("formsTurnoConfig");
+    panel.hidden = !panel.hidden;
+    this.setAttribute("aria-expanded", String(!panel.hidden));
+    if(!panel.hidden) document.getElementById("formsTurnoLink").focus();
+  });
+  document.getElementById("formsSheetSave").addEventListener("click", salvarFormsSheet);
+  document.getElementById("formsReadNow").addEventListener("click", function(){formsLerTodos(false);});
+  document.getElementById("formsSheetRead").addEventListener("click", function(){formsAtualizarDaPlanilha(false);});
+  document.getElementById("formsTurnoSave").addEventListener("click", salvarFormsTurno);
   resetFolgaForm();
   aplicarForms();
   if(document.fonts && document.fonts.ready) document.fonts.ready.then(medirNav);
@@ -3702,6 +3903,11 @@
   setInterval(tickClock, 1000);
   document.getElementById("turnoSel").addEventListener("change", function(e){ trocarTurnoPelaTela(e.target.value); });
   document.getElementById("loginForm").addEventListener("submit", function(e){ e.preventDefault(); entrarPainel(document.getElementById("loginLdap").value); });
+  document.getElementById("loginLdap").addEventListener("input", function(){
+    var admin = (window.PAINEL_ADMINS || []).map(ldapNorm).indexOf(ldapNorm(this.value)) >= 0;
+    document.getElementById("loginSenhaWrap").style.display = admin ? "" : "none";
+    if(!admin) document.getElementById("loginSenha").value = "";
+  });
   iniciarAcesso();
   setInterval(function(){ if(sessao && !(sessao.ate > Date.now())) sairDoPainel(); }, 30000); // 1 hora depois da entrada, pede o LDAP de novo
   loadAndRender();

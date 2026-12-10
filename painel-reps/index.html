@@ -25,6 +25,7 @@
       <input class="login-input" id="loginLdap" type="text" placeholder="Seu LDAP" autocapitalize="off" autocorrect="off" spellcheck="false">
       <div class="login-erro" id="loginErro" role="alert"></div>
     </div>
+    <div class="login-campo" id="loginSenhaWrap" style="display:none;"><label class="login-label" for="loginSenha">Senha ADM</label><input class="login-input" id="loginSenha" type="password" autocomplete="current-password"></div>
     <button class="login-botao" type="submit">Entrar <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4"/><path d="M10 17l5-5-5-5"/><path d="M15 12H3"/></svg></button>
     <p class="login-nota">Seu acesso fica salvo por 1 hora.</p>
     <p class="login-aviso">Uso restrito · LDAP não comprova identidade.</p>
@@ -63,11 +64,12 @@
       <div class="view-head">
         <div>
           <div class="view-title">Equipe</div>
-          <div class="view-sub">Quem está na equipe, a escala de cada um e o que sabe fazer</div>
+          <div class="view-sub">Quem está na equipe e a escala de cada um</div>
         </div>
         <div class="view-meta" id="equipeMeta"></div>
       </div>
 
+      <button type="button" class="btn" id="turnosAdminToggle" data-act="turnos-admin-toggle" aria-controls="turnosAdmin" aria-expanded="true" style="display:none;margin-bottom:12px;">Ocultar turnos e responsáveis</button>
       <section class="panel turnos-admin" id="turnosAdmin" style="display:none;" aria-label="Turnos e responsáveis">
         <div class="panel-title">Turnos e responsáveis <small class="hint" style="font-weight:500;">só administradores</small></div>
         <div class="hint">Cada pessoa cadastrada vê o turno inteiro, no mesmo link. TL responde por equipe; PS vê o turno inteiro. Cadastre pelo LDAP (o mesmo login da tela de entrada).</div>
@@ -125,8 +127,8 @@
             <input type="date" id="repAdmissao">
           </div>
           <div class="field">
-            <label>Acesso ao HV</label>
-            <select id="repAcessoHV">
+            <label>Acesso ao HV (automático após 3 meses)</label>
+            <select id="repAcessoHV" disabled>
               <option value="nao">Não</option>
               <option value="sim">Sim</option>
             </select>
@@ -150,8 +152,9 @@
             <select id="repCategoria">
               <option value="inventario">Inventário</option>
               <option value="qualidade">Qualidade</option>
-              <option value="ps_operacoes">PS Operações</option>
+              <option value="ps_operacoes">PS Operação</option>
               <option value="ps_icqa">PS ICQA</option>
+              <option value="insumos">Insumo</option>
             </select>
           </div>
           <div class="field">
@@ -365,6 +368,13 @@
       <div class="form-panel dim-panel" id="sec-dia" data-sec>
         <div class="mes-head">
           <div class="form-panel-title">Painel do dia</div>
+          <div class="forms-dia-actions"><a class="btn forms-dia-link" id="formsTurnoOpen" target="_blank" rel="noopener noreferrer" hidden>Forms de Folgas</a><button type="button" class="btn" id="formsTurnoToggle" aria-label="Configurar Forms de Folgas" title="Configurar Forms de Folgas" aria-expanded="false" aria-controls="formsTurnoConfig">&#9881;</button></div>
+        </div>
+        <div id="formsTurnoConfig" class="forms-dia-config" hidden>
+          <label for="formsTurnoLink">Link do formulário</label>
+          <div class="forms-acao"><input id="formsTurnoLink" type="url" placeholder="https://forms.gle/..."><button type="button" class="btn" id="formsTurnoSave">Salvar link</button></div>
+          <div class="hint" id="formsTurnoMsg"></div>
+          <div id="formsSheetConfig" hidden><label for="formsSheetId">Planilha de respostas do turno (ADM)</label><input id="formsSheetId" placeholder="Link ou ID do Google Sheets"><label for="formsSheetTab">Nome da aba (opcional)</label><input id="formsSheetTab" placeholder="Respostas ao formulário 1"><div class="forms-acao"><button type="button" class="btn" id="formsSheetSave">Salvar planilha</button><button type="button" class="btn" id="formsSheetRead">Atualizar respostas</button></div><div class="hint" id="formsSheetMsg"></div></div>
         </div>
         <div class="form-row dia-ctl">
           <div class="field" style="flex:0 0 auto;">
@@ -412,8 +422,9 @@
         <div class="panel-title sec-cab"><span>Pedidos</span><button type="button" class="btn-ghost sec-toggle" data-act="sec-toggle" data-sec="sec-pedidos" aria-expanded="true">Ocultar</button></div>
         <div class="sec-corpo">
         <div class="hint" style="margin:0 0 14px;">Respostas do forms aguardando aprovação, separadas por time. Aprovar agenda direto no calendário. Depois de aprovado, avise a pessoa.</div>
+        <div class="hint" id="formsStatus">A planilha de respostas do forms é lida sozinha a cada minuto, com o Painel aberto no Grid.</div>
+        <button type="button" class="btn" id="formsReadNow">Atualizar pedidos</button>
         <div class="forms-importa">
-          <div class="hint" id="formsStatus">A planilha de respostas do forms é lida sozinha a cada minuto, com o Painel aberto no Grid.</div>
           <div class="forms-chat">
             <div class="forms-acao">
               <label class="hint" style="flex:1;">Aviso no Chat: link do webhook do espaço (fica só neste navegador)
@@ -540,7 +551,7 @@
       <div class="view-head">
         <div>
           <div class="view-title">Aniversários</div>
-          <div class="view-sub">Aniversariantes dos dois times num calendário só</div>
+          <div class="view-sub">Aniversariantes do turno num calendário só</div>
         </div>
         <div class="view-meta"><div class="seg filtro-time" data-tab="aniversarios" role="group" aria-label="Filtrar por time"></div><div id="anivMeta"></div></div>
       </div>
@@ -601,7 +612,7 @@
             <select id="pontoCategoria">
               <option value="inventario">Inventário</option>
               <option value="qualidade">Qualidade</option>
-              <option value="ps_operacoes">PS Operações</option>
+              <option value="ps_operacoes">PS Operação</option>
               <option value="ps_icqa">PS ICQA</option>
             </select>
           </div>

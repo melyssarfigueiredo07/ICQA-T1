@@ -55,3 +55,13 @@ body.login-aberto .load-bar{display:none !important;}
 .quem-logado{font-size:12px; font-weight:700; color:var(--text-dim); margin-right:8px; max-width:160px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;}
 .btn-sair{font:inherit; font-size:12px; font-weight:700; color:var(--text); background:rgba(20,20,20,0.08); border:none; border-radius:8px; padding:6px 10px; cursor:pointer; margin-right:6px;}
 .btn-sair:hover{background:rgba(20,20,20,0.15);}
+
+body.gate-bloqueado #turnoSel, body.gate-bloqueado #turnosAdmin {display:none !important;}
+#repSkillsField{display:none!important}.escala-link{font:inherit;color:inherit;text-decoration:underline;text-underline-offset:3px;cursor:pointer;border:0;background:none;padding:2px 4px}.escala-modal-head{display:flex;align-items:center;justify-content:space-between;gap:12px}.escala-mes-grid{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:4px;text-align:center}.escala-dia{padding:8px 1px;border-radius:6px;color:#17251d;background:#d8f3df}.escala-dia.folga{background:#e5e9ef;color:#26364a}.escala-dia small{display:block;font-size:10px}.escala-mes-grid>b{font-size:11px}
+
+.forms-dia-actions{display:flex;align-items:center;gap:6px;flex-wrap:wrap;}
+.forms-dia-actions .forms-dia-link{background:#ffe600;color:#333;border-color:#e4ce00;text-decoration:none;font-weight:700;}
+#formsTurnoOpen[hidden],#formsTurnoConfig[hidden]{display:none!important;}
+.forms-dia-config{padding:12px;margin-bottom:12px;border:1px solid var(--line-soft,#ddd);border-radius:8px;}
+.forms-dia-config .forms-acao{display:flex;gap:8px;align-items:center;flex-wrap:wrap;}
+.forms-dia-config input{flex:1;min-width:160px;}

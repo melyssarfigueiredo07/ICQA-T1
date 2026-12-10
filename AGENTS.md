@@ -28,6 +28,8 @@ Verificado: `app/` instala, compila e passa no lint; `app-competicao/` e `app-co
 - Não commite e-mails, logins de rede (LDAP), listas de pessoas nem webhook do Chat.
 - O webhook do Chat é colado no painel e fica só no navegador (`localStorage`).
 - A separação por turno é de tela: os dados de todos os turnos ficam no mesmo documento do GRID.
+- A leitura das planilhas de forms (T1, T2 e T3) é feita por qualquer Painel aberto e logado, independente do turno na tela. Cada planilha precisa estar vinculada ao documento no GRID; sem vínculo, o GRID responde 403.
+- A entrada de administrador pede senha. O hash da senha fica em `app.js`; a senha não fica no repositório.
 - `painel-reps-dados.json` é só um modelo vazio.
 
 ## Testes
